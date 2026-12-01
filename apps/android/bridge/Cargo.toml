@@ -1,0 +1,13 @@
+[package]
+name = "relay-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+relay-core.workspace = true
+anyhow.workspace = true

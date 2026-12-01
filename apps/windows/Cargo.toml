@@ -1,0 +1,15 @@
+[package]
+name = "relay-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+relay-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-sys = { version = "0.59", features = ["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_Networking_WinInet","Win32_System_Threading","Win32_System_JobObjects","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_Security"] }
+
+[dev-dependencies]
+tempfile = "3"

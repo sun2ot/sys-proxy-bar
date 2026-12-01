@@ -1,162 +1,60 @@
-# SysProxyBar
+# Relay
 
-一个轻量级的 Windows 系统代理控制工具，集成 Mihomo 代理核心和 WebUI 管理界面。
+Relay 在 Windows 和 Android 上运行本机 Mihomo，使用浏览器打开 zashboard。两个客户端分别保存自己的订阅和配置，可以独立使用。
 
-## 功能特性
+## 使用
 
-### 核心功能
-- ✅ 快速开启/关闭系统代理
-- ✅ 图形化配置绕过列表
-- ✅ 开机自启动支持
-- ✅ 内置 Mihomo 代理核心
-- ✅ 内置 Zashboard 面板
+**Windows x64**　解压完整发行包，运行 `Relay.exe`。首次启动会打开连接设置。导入订阅或应用 YAML 后，单击通知区域图标进入 zashboard。右键菜单可重新打开设置、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
 
-## 界面预览
+**Android 10 及以上**　安装 APK，打开 Relay，选择「订阅与配置」。应用配置后点「连接 VPN」并同意系统授权。「打开面板」会在浏览器中进入本机 zashboard。VPN 通过系统 TUN 路由 IPv4 和 IPv6，同时向支持 Android 网络代理设置的应用公布本机 HTTP 代理。Relay 自身排除在 VPN 路由外，以便核心连接上游。「断开 VPN」释放隧道，保留设置页和本机代理入口。支持 arm64-v8a 和 x86_64。
 
-### 托盘菜单
-```
-切换代理
-────────
-设置...
-开机自启动
-────────
-打开面板
-重启 Mihomo
-打开配置文件
-────────
-退出
-```
+设置页接受 HTTP(S) 链接返回的 Mihomo YAML、带 `proxies` 的节点列表，以及本机 `.yaml` / `.yml` 文件。节点列表会生成一个可在 zashboard 中切换的选择组。导入文件后点「校验并应用」。刷新订阅会用下载的内容替换编辑器中的配置。原始 YAML 单独保存，运行时按设备生成代理端口、控制器凭据和 TUN 参数。
 
-## 系统要求
+管理页面和控制器通过本机回环地址访问。Windows 用户数据位于 `%LOCALAPPDATA%\RelayClient`，Android 用户数据位于应用私有目录。本机代理地址显示在连接设置中。
 
-- Windows 7 或更高版本
-- Python 3（用于构建时生成资源）
-- TDM-GCC 10.3.0（用于编译）
-- CMake 3.15 或更高版本
+## 更新
 
-## 快速开始
+两端都可在连接设置中更新 zashboard。Windows 客户端从官方 GitHub Release 获取 Mihomo，校验发布资产的 SHA-256，并在新核心启动后切换版本记录。Android 通过安装相同签名的新 APK 更新 Mihomo。初次运行所需的核心和面板均随包提供。
 
-### 编译项目
+## 从源码构建
 
-**1. 安装编译环境**
+在 Windows 上使用 PowerShell 7、Rust stable 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools 和 Windows SDK。从仓库根目录执行命令。首次构建会下载上游组件和依赖，核心与面板的初始版本及摘要位于 `scripts/components.ps1`。
+
 ```powershell
-# 使用 Scoop 安装 TDM-GCC
-scoop install tdm-gcc
-
-# 安装 Pixi（包含 Python）
-scoop install pixi
+./scripts/build-windows.ps1
 ```
 
-**2. 下载 Mihomo 核心**
-```bash
-python tools/mihomo_embed.py
-```
-这会下载 mihomo.exe v1.19.21 到 `tools/mihomo/` 目录。
+产物为 `build/Relay-windows-x64.zip`。开发时可以直接启动 `build/components/windows/Relay.exe`。
 
-**3. 一键构建**
-```bash
-build.bat
+Android 构建使用 JDK 17、Go、Android SDK Platform 35、Build Tools 35.0.0 和 NDK 27.2.12479018。设置 `JAVA_HOME`、`ANDROID_HOME`，确保 PATH 中有 `go.exe`。脚本校验官方 Mihomo 源码归档，使用 Go 1.26.0 和上游 `cmfa,with_gvisor` 标签构建适用于普通 Android 应用的核心，并用 SDK 自带工具签署 APK。
+
+```powershell
+rustup target add aarch64-linux-android x86_64-linux-android
+./scripts/build-android.ps1
 ```
 
-**输出**：`release\v2.3\SysProxyBar.exe` (约 45MB)
+可安装的调试包位于 `build/android/Relay-debug.apk`。`-Release` 生成 `build/android/Relay-release-unsigned.apk`，正式发布时使用项目自己的发布密钥签名。升级已安装应用需要使用相同签名。
 
-### 运行程序
+## 验证
 
-双击 `SysProxyBar.exe`，程序会：
-1. 自动释放 mihomo.exe 到 `%APPDATA%\SysProxyBar\`
-2. 启动 Mihomo 代理核心
-3. 在任务栏显示托盘图标
-
-## 项目结构
-
-```
-sys-proxy-bar/
-├── src/
-│   ├── main.cpp              # 主程序入口
-│   ├── proxy_manager.*       # 代理管理器（注册表操作）
-│   ├── tray_icon.*           # 托盘图标管理
-│   ├── settings_dialog.*     # 设置对话框
-│   ├── http_server.*         # HTTP 服务器（WebUI）
-│   ├── mihomo_manager.*      # Mihomo 进程管理
-│   ├── resource.h            # 资源定义
-│   ├── resource.rc           # 资源文件（对话框、图标）
-│   ├── webui.rc              # WebUI 资源（自动生成）
-│   └── mihomo.rc             # Mihomo 资源
-├── tools/
-│   ├── mihomo_embed.py       # Mihomo 下载脚本
-│   └── mihomo/
-│       ├── mihomo.exe        # Mihomo 可执行文件
-│       ├── config.yaml       # 默认配置文件
-│       └── mihomo.manifest   # 构建期生成的校验清单
-├── dist/                     # WebUI 静态资源（Zashboard）
-│   ├── index.html
-│   └── assets/
-├── build.bat                 # 一键构建脚本
-├── generate_resources.py     # 资源文件生成脚本
-├── CMakeLists.txt            # CMake 配置
-└── README.md
+```powershell
+cargo fmt --all -- --check
+./scripts/components.ps1 windows
+cargo test -p relay-core real_subscription_panel_and_proxy_rollback -- --ignored
 ```
 
-## 技术实现
+集成测试在临时目录启动发行版 Mihomo，读取嵌入发行包的 zashboard，导入本地 HTTP 订阅，拒绝错误规则，再向本机测试站点发送经过 mixed-port 的 HTTP 请求。
 
-- **语言**: C++17
-- **API**: WinAPI + Winsock2 + Shell32
-- **构建工具**: CMake + TDM-GCC 10.3.0
-- **字符编码**: GBK（中文支持）
-- **资源管理**: Windows 资源文件（.rc）
-- **进程管理**: CreateProcess + 监控线程
+`cargo test -p relay-desktop wininet_request_and_restore -- --ignored` 会短暂切换当前 Windows 用户的系统代理，通过 WinINet 向仅在测试配置中解析的主机发出请求，再恢复并比对原设置。
 
-## 常见问题
+`cargo test -p relay-core independent_component_updates -- --ignored` 会在临时目录实际更新两个上游组件。需要通过已有 HTTP 代理访问 GitHub 时，可将 `RELAY_TEST_HTTP_PROXY` 设置为该代理的 `IP:端口`。
 
-**Q: 中文显示乱码？**
-A: 在 CMakeLists.txt 中配置 `-fexec-charset=GBK`
+Android 设备验证可以通过 `adb install -r build/android/Relay-debug.apk` 安装。打开连接设置、导入配置、授权 VPN 后，用浏览器访问站点，在 zashboard 的「连接」中核对流量，最后断开并检查系统 VPN 状态。
 
-**Q: 程序无法启动？**
-A: 确保 Windows 7 或更高版本，并且没有被安全软件拦截
+## 代码和上游
 
-**Q: 代理不生效？**
-A: 检查 Mihomo 是否正常运行，配置是否正确
+`crates/core/` 包含共享 Rust 逻辑，`ui/` 提供订阅与配置页，`apps/windows/` 管理通知区域和系统代理，`apps/android/` 包含 Rust JNI 桥接和 Android `VpnService`。
 
-**Q: 如何更新 Mihomo 版本？**
-A: 更新 `tools/mihomo/` 目录下的文件，重新编译运行即可
-
-**Q: 能否修改端口？**
-A: 可以编辑 `%APPDATA%\SysProxyBar\config.yaml` 文件
-
-**Q: 可以同时运行多个实例吗？**
-A: 不可以，程序有单实例限制
-
-**Q: 开机自启动指向旧版本？**
-A: 重新启用开机自启动会自动更新到当前版本路径
-
-## 构建选项
-
-**版本化构建**：
-```bash
-build.bat
-# 输出到 release/v{VERSION}/SysProxyBar.exe
-```
-
-**编译选项**：
-- 静态链接所有库
-- 字符编码：GBK
-- 嵌入所有资源（WebUI + Mihomo）
-- 自定义托盘图标
-
-## 自定义托盘图标
-
-1. 准备两个 `.ico` 格式图标文件：
-   - `proxy-on.ico`（代理开启，建议绿色/蓝色）
-   - `proxy-off.ico`（代理关闭，建议灰色/红色）
-2. 放到 `src/res/icons/` 目录
-3. 重新编译
-
-图标规格建议：
-- 尺寸：16x16 或 32x32 像素
-- 格式：.ico（可包含多个尺寸）
-- 支持透明背景
-
-## 致谢
-
-- [Mihomo](https://github.com/MetaCubeX/mihomo) - 核心代理引擎
-- [Zashboard](https://github.com/Zephyruso/zashboard) - WebUI 管理界面
+- Mihomo 源码与发行版：<https://github.com/MetaCubeX/mihomo>
+- zashboard 源码与发行版：<https://github.com/Zephyruso/zashboard>
+- Relay 使用 GPL-3.0。zashboard 的 MIT 许可见 `notices/zashboard-LICENSE.txt`。

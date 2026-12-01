@@ -1,0 +1,71 @@
+param([ValidateSet('windows','android')][string]$Platform = 'windows')
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$cache = Join-Path $root 'build/downloads'
+$out = Join-Path $root "build/components/$Platform"
+New-Item -ItemType Directory -Force $cache,$out | Out-Null
+function Get-Asset($repo, $tag, $name, $digest, $url = "https://github.com/$repo/releases/download/$tag/$name") {
+    $file = Join-Path $cache $name
+    if ((Test-Path $file) -and (Get-FileHash $file).Hash -eq $digest) { return $file }
+    $temp = "$file.$PID.tmp"
+    Invoke-WebRequest $url -OutFile $temp
+    if ((Get-FileHash $temp).Hash -ne $digest) { throw "SHA-256 mismatch for $name" }
+    Move-Item -LiteralPath $temp -Destination $file -Force
+    return $file
+}
+$dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
+$tag = 'v1.19.34'
+if ($Platform -eq 'android') {
+    $assets = New-Item -ItemType Directory -Force "$out/assets"
+    Copy-Item "$root/LICENSE","$root/notices/zashboard-LICENSE.txt" -Destination $assets -Force
+    Copy-Item -LiteralPath $dashboard -Destination "$assets/dashboard.zip" -Force
+    $revision = '0455d0d28c4526937380505153e65a843d8612e8'
+    $source = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-$revision.zip" '186e8fe5efccedeb01a0545fc27eff152ec196d70a9ecc030d5d06f105d3cab9' "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
+    Expand-Archive -LiteralPath $source -DestinationPath $cache -Force
+    $ndk = "$env:ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin"
+    foreach ($abi in 'arm64-v8a','x86_64') {
+        $arch,$triple = switch ($abi) {
+            'arm64-v8a' { 'arm64','aarch64' }
+            'x86_64' { 'amd64','x86_64' }
+        }
+        $dir = New-Item -ItemType Directory -Force "$out/jniLibs/$abi"
+        $go = [Diagnostics.ProcessStartInfo]::new((Get-Command go.exe).Source)
+        $go.UseShellExecute = $false
+        $go.WorkingDirectory = "$cache/mihomo-$revision"
+        $go.Environment['GOOS'] = 'android'
+        $go.Environment['GOARCH'] = $arch
+        $go.Environment['GOTOOLCHAIN'] = 'go1.26.0'
+        $go.Environment['CGO_ENABLED'] = '1'
+        $go.Environment['CC'] = "`"$ndk/$triple-linux-android29-clang.cmd`""
+        foreach ($arg in 'build','-tags','cmfa,with_gvisor','-trimpath','-ldflags',"-s -w -linkmode external -extldflags=-Wl,-z,max-page-size=16384 -X github.com/metacubex/mihomo/constant.Version=$tag",'-o',"$dir/libmihomo.so",'.') {
+            $go.ArgumentList.Add($arg)
+        }
+        $process = [Diagnostics.Process]::Start($go)
+        $process.WaitForExit()
+        if ($process.ExitCode) { throw "Mihomo build failed for $abi" }
+    }
+    return
+}
+$core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79'
+Copy-Item "$root/notices/zashboard-LICENSE.txt" -Destination $out -Force
+foreach ($archive in $dashboard,$core) {
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        if ($archive -eq $core) {
+            $entry = $zip.Entries | Where-Object FullName -like '*.exe' | Select-Object -First 1
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,"$out/mihomo.exe",$true)
+            continue
+        }
+        $index = $zip.Entries | Where-Object { $_.Name -eq 'index.html' } | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+        if (!$index) { throw 'Missing dashboard index.html' }
+        $prefix = $index.FullName.Substring(0,$index.FullName.Length - 10)
+        $base = [IO.Path]::GetFullPath("$out/ui") + [IO.Path]::DirectorySeparatorChar
+        foreach ($entry in $zip.Entries) {
+            if (!$entry.Name -or !$entry.FullName.StartsWith($prefix)) { continue }
+            $dest = [IO.Path]::GetFullPath((Join-Path $base $entry.FullName.Substring($prefix.Length)))
+            if (!$dest.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid dashboard path' }
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$true)
+        }
+    } finally { $zip.Dispose() }
+}

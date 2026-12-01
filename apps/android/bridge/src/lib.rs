@@ -1,0 +1,72 @@
+use anyhow::{Context, Result};
+use jni::{
+    objects::{JClass, JString},
+    sys::{jint, jstring},
+    JNIEnv,
+};
+use relay_core::{Engine, Shared};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+static CLIENT: OnceLock<(Shared, String)> = OnceLock::new();
+
+#[no_mangle]
+pub extern "system" fn Java_net_relay_client_Client_command(
+    mut env: JNIEnv,
+    _class: JClass,
+    dir: JString,
+    binary: JString,
+    operation: jint,
+    fd: jint,
+) -> jstring {
+    let result = (|| -> Result<String> {
+        if CLIENT.get().is_none() {
+            let dir: String = env.get_string(&dir)?.into();
+            let bin: String = env.get_string(&binary)?.into();
+            let mut engine = Engine::open(PathBuf::from(dir), PathBuf::from(bin))?;
+            // A saved profile can reference an unavailable provider; keep settings accessible for repair.
+            let startup = engine.start();
+            let shared = Arc::new(Mutex::new(engine));
+            let url = relay_core::serve(shared.clone())?;
+            CLIENT
+                .set((shared, url))
+                .map_err(|_| anyhow::anyhow!("客户端重复初始化"))?;
+            if operation != 0 && operation != 1 {
+                startup?;
+            }
+        }
+        let (shared, settings) = CLIENT.get().unwrap();
+        let mut engine = shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("运行状态不可用"))?;
+        match operation {
+            0 => Ok(settings.clone()),
+            1 if engine.configured() && engine.running() => Ok(engine.panel()),
+            1 => Ok(settings.clone()),
+            2 => {
+                anyhow::ensure!(fd >= 0, "VPN 文件描述符无效");
+                engine.set_tun(true, Some(fd))?;
+                Ok(String::new())
+            }
+            3 => {
+                engine.detach_vpn()?;
+                Ok(String::new())
+            }
+            4 => Ok(engine.port.to_string()),
+            5 if engine.tun_active() => Ok("VPN 已连接".into()),
+            5 if engine.running() => Ok(format!("本机代理  127.0.0.1:{}", engine.port)),
+            5 => Ok("Mihomo 已停止".into()),
+            _ => anyhow::bail!("未知操作"),
+        }
+    })()
+    .and_then(|text| env.new_string(text).context("无法返回客户端状态"));
+    match result {
+        Ok(s) => s.into_raw(),
+        Err(e) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", format!("{e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}

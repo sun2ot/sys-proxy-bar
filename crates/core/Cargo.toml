@@ -1,0 +1,24 @@
+[package]
+name = "relay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+tiny_http = "0.12"
+ureq = { version = "2.12", features = ["json"] }
+fs2 = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.59", features=["Win32_Foundation","Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Relay · 连接设置</title>
+  <link rel="stylesheet" href="/style.css" />
+  <header>
+    <strong><i aria-hidden="true"></i> Relay</strong
+    ><span id="health" role="status">正在连接</span>
+  </header>
+  <main>
+    <h1>连接设置</h1>
+    <section class="summary">
+      <div>
+        <h2>本机代理</h2>
+        <output id="endpoint">—</output>
+      </div>
+      <a id="panel" class="button" hidden>打开 zashboard ↗</a>
+    </section>
+    <section>
+      <h2>订阅</h2>
+      <form id="subscription">
+        <label for="url">Mihomo 订阅链接</label>
+        <div class="row">
+          <input
+            id="url"
+            type="url"
+            placeholder="https://"
+            required
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button>导入或刷新</button>
+        </div>
+      </form>
+    </section>
+    <section>
+      <div class="row heading">
+        <h2>配置文件</h2>
+        <label class="file"
+          >导入文件<input id="file" type="file" accept=".yaml,.yml,text/yaml"
+        /></label>
+      </div>
+      <label for="yaml">Mihomo YAML</label>
+      <textarea
+        id="yaml"
+        rows="11"
+        spellcheck="false"
+        autocapitalize="off"
+      ></textarea>
+      <button id="save">校验并应用</button>
+    </section>
+    <section>
+      <h2>组件更新</h2>
+      <div class="row">
+        <button id="update-ui" class="secondary">更新 zashboard</button>
+        <button id="update-core" class="secondary" hidden>更新 Mihomo</button>
+      </div>
+    </section>
+  </main>
+  <div id="notice" role="status" hidden></div>
+  <script src="/app.js" defer></script>
+</html>
