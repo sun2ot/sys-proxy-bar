@@ -1,5 +1,6 @@
 /target/
 /build/
+/ui/node_modules/
 *.jks
 *.keystore
 .idea/

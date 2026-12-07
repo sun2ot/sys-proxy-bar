@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="editor-style" content="RELAY_STYLE_NONCE" />
+  <title>Relay · 编辑配置</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body class="editor-page">
+  <header class="app-bar editor-bar">
+    <a class="button secondary" id="back" href="/" RELAY_BACK_VISIBILITY>‹ 配置</a>
+    <div class="editor-title">
+      <h1 id="title">编辑配置</h1>
+      <p id="editor-status" class="hint" role="status"></p>
+    </div>
+    <button id="save" disabled>保存</button>
+  </header>
+  <main class="editor-main">
+    <div class="editor-toolbar" aria-label="编辑器工具栏">
+      <span class="label">Mihomo YAML</span>
+      <div class="actions">
+        <button id="search" class="secondary icon-button" aria-label="搜索 (Ctrl+F)" aria-expanded="false" title="搜索 (Ctrl+F)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg></button>
+        <button id="fold" class="secondary icon-button" aria-label="折叠全部" title="折叠全部" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 19h14m-10-8 3 3 3-3"/></svg></button>
+        <button id="unfold" class="secondary icon-button" aria-label="展开全部" title="展开全部" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 19h14m-10-6 3-3 3 3"/></svg></button>
+      </div>
+    </div>
+    <div id="yaml"></div>
+  </main>
+
+  <template id="search-template">
+    <div class="find-panel" role="search" aria-label="查找和替换">
+      <div class="find-row">
+        <button type="button" class="secondary icon-button find-toggle" data-action="toggle" aria-expanded="false" title="展开替换 (Ctrl+H)" aria-label="展开替换"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+        <div class="find-field">
+          <input type="text" main-field="true" placeholder="搜索" aria-label="搜索内容" autocomplete="off" spellcheck="false" />
+          <button type="button" class="secondary icon-button" data-action="case" aria-pressed="false" aria-label="区分大小写" title="区分大小写">Aa</button>
+          <button type="button" class="secondary icon-button" data-action="regex" aria-pressed="false" aria-label="使用正则表达式" title="使用正则表达式">.*</button>
+        </div>
+        <button type="button" class="secondary icon-button" data-action="prev" aria-label="上一个匹配项" title="上一个匹配项"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+        <button type="button" class="secondary icon-button" data-action="next" aria-label="下一个匹配项" title="下一个匹配项"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        <button type="button" class="secondary icon-button" data-action="close" aria-label="关闭搜索" title="关闭搜索 (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M7 17 17 7"/></svg></button>
+      </div>
+      <div class="find-row replace-row" hidden>
+        <input type="text" name="replace" placeholder="替换为" aria-label="替换为" autocomplete="off" spellcheck="false" />
+        <button type="button" class="secondary" data-action="replace">替换</button>
+        <button type="button" class="secondary" data-action="all">全部替换</button>
+      </div>
+      <p class="find-status" role="status" hidden></p>
+    </div>
+  </template>
+  <div id="notice" role="alert" hidden></div>
+  <script src="/common.js" defer></script>
+  <script src="/editor.bundle.js" defer></script>
+  <script src="/editor-page.js" defer></script>
+</body>
+</html>

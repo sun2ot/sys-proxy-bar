@@ -9,15 +9,18 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
 tiny_http = "0.12"
 ureq = { version = "2.12", features = ["json"] }
 fs2 = "0.4"
+rusty-s3 = { version = "0.8", default-features = false }
+base64 = "0.22"
+url = "2"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = {version="0.59", features=["Win32_Foundation","Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
-sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -26,8 +26,8 @@ pub extern "system" fn Java_net_relay_client_Client_command(
             let dir: String = env.get_string(&dir)?.into();
             let bin: String = env.get_string(&binary)?.into();
             let mut engine = Engine::open(PathBuf::from(dir), PathBuf::from(bin))?;
-            // A saved profile can reference an unavailable provider; keep settings accessible for repair.
-            let startup = engine.start();
+            // A cold VPN connect starts Mihomo with the tunnel FD in set_tun below.
+            let startup = (operation != 2).then(|| engine.start()).unwrap_or(Ok(()));
             let shared = Arc::new(Mutex::new(engine));
             let url = relay_core::serve(shared.clone())?;
             CLIENT
@@ -54,8 +54,7 @@ pub extern "system" fn Java_net_relay_client_Client_command(
                 engine.detach_vpn()?;
                 Ok(String::new())
             }
-            4 => Ok(engine.port.to_string()),
-            5 if engine.tun_active() => Ok("VPN 已连接".into()),
+            5 if engine.tun_active() => Ok(format!("VPN 已连接  127.0.0.1:{}", engine.port)),
             5 if engine.running() => Ok(format!("本机代理  127.0.0.1:{}", engine.port)),
             5 => Ok("Mihomo 已停止".into()),
             _ => anyhow::bail!("未知操作"),

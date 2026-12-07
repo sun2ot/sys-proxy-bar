@@ -5,6 +5,7 @@ use anyhow::{ensure, Context, Result};
 use proxy::Proxy;
 use relay_core::{Engine, Shared};
 use std::{
+    cell::RefCell,
     env,
     mem::{size_of, zeroed},
     path::PathBuf,
@@ -50,14 +51,130 @@ fn shell(verb: &str, file: &str, args: &str) -> Result<()> {
     ensure!(code > 32, "无法打开，Windows 返回 {code}");
     Ok(())
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TrayState {
+    system: bool,
+    tun: bool,
+}
+
+struct TrayImage {
+    state: TrayState,
+    handle: HICON,
+}
+
+impl TrayImage {
+    fn new(state: TrayState) -> Result<Self> {
+        let background = match (state.system, state.tun) {
+            (false, false) => [116, 105, 95, 255],
+            (true, false) => [83, 122, 32, 255],
+            (false, true) => [168, 94, 28, 255],
+            (true, true) => [119, 87, 48, 255],
+        };
+        let mut pixels = [0u8; 32 * 32 * 4];
+        let mut mask = [0xffu8; 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let index = ((31 - y) * 32 + x) as usize;
+                let inside = (x - 15i32).pow(2) + (y - 15i32).pow(2) < 225;
+                if !inside {
+                    continue;
+                }
+                let mark = ((9..13).contains(&x) && (6..19).contains(&y))
+                    || ((13..22).contains(&x) && ((6..9).contains(&y) || (12..15).contains(&y)))
+                    || ((19..22).contains(&x) && (9..12).contains(&y))
+                    || ((17..21).contains(&x) && (15..19).contains(&y));
+                let proxy_dot = state.system && (x - 10).pow(2) + (y - 23).pow(2) <= 9;
+                let tun_diamond = state.tun && (x - 21).abs() + (y - 23).abs() <= 4;
+                let color = if mark || proxy_dot || tun_diamond {
+                    [255; 4]
+                } else {
+                    background
+                };
+                pixels[index * 4..index * 4 + 4].copy_from_slice(&color);
+                mask[index / 8] &= !(0x80 >> (index % 8));
+            }
+        }
+        let handle = unsafe {
+            CreateIcon(
+                GetModuleHandleW(null()),
+                32,
+                32,
+                1,
+                32,
+                mask.as_ptr(),
+                pixels.as_ptr(),
+            )
+        };
+        ensure!(!handle.is_null(), "无法创建托盘图标");
+        Ok(Self { state, handle })
+    }
+}
+
+impl Drop for TrayImage {
+    fn drop(&mut self) {
+        unsafe { DestroyIcon(self.handle) };
+    }
+}
+
 struct Tray {
     engine: Shared,
     url: String,
     proxy: Proxy,
     icon: NOTIFYICONDATAW,
+    image: RefCell<Option<TrayImage>>,
     explorer: u32,
 }
 impl Tray {
+    fn update_icon(&self, operation: u32) -> Result<()> {
+        let Ok(mut engine) = self.engine.try_lock() else {
+            return Ok(());
+        };
+        if !engine.running() {
+            self.proxy.restore()?;
+        }
+        let state = TrayState {
+            tun: engine.tun_active(),
+            system: self.proxy.active()?,
+        };
+        drop(engine);
+        if self
+            .image
+            .borrow()
+            .as_ref()
+            .is_some_and(|image| image.state == state)
+        {
+            return Ok(());
+        }
+        let image = TrayImage::new(state)?;
+        self.publish_icon(operation, &image)?;
+        self.image.replace(Some(image));
+        Ok(())
+    }
+    fn publish_icon(&self, operation: u32, image: &TrayImage) -> Result<()> {
+        let mut icon = self.icon;
+        icon.hIcon = image.handle;
+        let tip = wide(&format!(
+            "Relay · 系统代理{} · TUN {}",
+            if image.state.system {
+                "已开启"
+            } else {
+                "已关闭"
+            },
+            if image.state.tun {
+                "已开启"
+            } else {
+                "已关闭"
+            },
+        ));
+        icon.szTip[..tip.len()].copy_from_slice(&tip);
+        ensure!(
+            unsafe { Shell_NotifyIconW(operation, &icon) } != 0,
+            "无法更新托盘图标"
+        );
+        Ok(())
+    }
+
     fn action(&self, id: usize, hwnd: HWND) -> Result<()> {
         if id == EXIT {
             unsafe {
@@ -92,12 +209,17 @@ impl Tray {
                 unsafe {
                     DestroyWindow(hwnd);
                 }
+                return Ok(());
             }
             TUN => {
                 let enable = !engine.tun_active();
                 engine.set_tun(enable, None)?;
             }
             _ => (),
+        }
+        drop(engine);
+        if id == SYSTEM || id == TUN {
+            self.update_icon(NIM_MODIFY)?;
         }
         Ok(())
     }
@@ -159,18 +281,16 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         return 0;
     }
     if msg == (*ptr).explorer {
-        Shell_NotifyIconW(NIM_ADD, &(*ptr).icon);
+        if let Some(image) = (*ptr).image.borrow().as_ref() {
+            let _ = (*ptr).publish_icon(NIM_ADD, image);
+        }
         return 0;
     }
     let result = match (msg, l as u32) {
         (CALLBACK, WM_LBUTTONUP) => (*ptr).action(HOME, hwnd),
         (CALLBACK, WM_RBUTTONUP) => (*ptr).menu(hwnd),
         (WM_TIMER, _) => {
-            if let Ok(mut engine) = (*ptr).engine.try_lock() {
-                if !engine.running() {
-                    let _ = (*ptr).proxy.restore();
-                }
-            }
+            let _ = (*ptr).update_icon(NIM_MODIFY);
             Ok(())
         }
         _ => return DefWindowProcW(hwnd, msg, w, l),
@@ -201,6 +321,7 @@ fn run() -> Result<()> {
     let proxy = Proxy::new(&dir);
     proxy.restore()?;
     relay_core::install_ui(&bundle.join("ui"), &dir.join("ui"))?;
+    engine.on_proxy_changed(move |port| Proxy::new(&dir).retarget(port));
     // Keep the settings page reachable so an invalid or stale saved profile can be replaced.
     let startup = engine.start();
     if let Err(e) = startup {
@@ -245,44 +366,16 @@ fn run() -> Result<()> {
         icon.uID = 1;
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         icon.uCallbackMessage = CALLBACK;
-        let mut pixels = [0u8; 32 * 32 * 4];
-        for y in 0..32i32 {
-            for x in 0..32i32 {
-                let i = ((y * 32 + x) * 4) as usize;
-                if (x - 15).pow(2) + (y - 15).pow(2) < 218 {
-                    pixels[i..i + 4].copy_from_slice(&[76, 117, 24, 255]);
-                    if (8..12).contains(&x) && (8..24).contains(&y)
-                        || (12..22).contains(&x) && (8..12).contains(&y)
-                        || (12..19).contains(&x) && (15..18).contains(&y)
-                    {
-                        pixels[i..i + 4].fill(255);
-                    }
-                }
-            }
-        }
-        icon.hIcon = CreateIcon(
-            instance,
-            32,
-            32,
-            1,
-            32,
-            [0u8; 128].as_ptr(),
-            pixels.as_ptr(),
-        );
-        let tip = wide("Relay · 代理客户端");
-        icon.szTip[..tip.len()].copy_from_slice(&tip);
         let mut tray = Box::new(Tray {
             engine: shared,
             url,
             proxy,
             icon,
+            image: RefCell::new(None),
             explorer: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *tray as *mut Tray) as isize);
-        ensure!(
-            Shell_NotifyIconW(NIM_ADD, &tray.icon) != 0,
-            "无法添加托盘图标"
-        );
+        tray.update_icon(NIM_ADD)?;
         SetTimer(hwnd, 1, 2000, None);
         if !tray.engine.lock().unwrap().configured() {
             let _ = shell("open", &tray.url, "");
@@ -293,7 +386,6 @@ fn run() -> Result<()> {
             DispatchMessageW(&msg);
         }
         Shell_NotifyIconW(NIM_DELETE, &tray.icon);
-        DestroyIcon(tray.icon.hIcon);
         tray.engine.lock().unwrap().stop();
         tray.proxy.restore()?;
     }
@@ -302,5 +394,35 @@ fn run() -> Result<()> {
 fn main() {
     if let Err(e) = run() {
         error(&format!("{e:#}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetBitmapBits};
+
+    #[test]
+    fn tray_states_have_distinct_native_icons() -> Result<()> {
+        let mut variants = HashSet::new();
+        for (system, tun) in [(false, false), (true, false), (false, true), (true, true)] {
+            let image = TrayImage::new(TrayState { system, tun })?;
+            let mut info: ICONINFO = unsafe { zeroed() };
+            let mut pixels = [0u8; 32 * 32 * 4];
+            unsafe {
+                ensure!(GetIconInfo(image.handle, &mut info) != 0);
+                let count = GetBitmapBits(
+                    info.hbmColor,
+                    pixels.len() as i32,
+                    pixels.as_mut_ptr().cast(),
+                );
+                DeleteObject(info.hbmColor);
+                DeleteObject(info.hbmMask);
+                ensure!(count == pixels.len() as i32);
+            }
+            assert!(variants.insert(pixels));
+        }
+        Ok(())
     }
 }

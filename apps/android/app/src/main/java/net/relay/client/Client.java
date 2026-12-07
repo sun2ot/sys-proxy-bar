@@ -15,6 +15,12 @@ final class Client {
   static final ExecutorService worker = Executors.newSingleThreadExecutor();
   static volatile String lastError = "";
 
+  static String takeError() {
+    String error = lastError;
+    lastError = "";
+    return error;
+  }
+
   private static native String command(String dir, String binary, int operation, int fd);
 
   static synchronized String call(Context context, int op, int fd) throws IOException {

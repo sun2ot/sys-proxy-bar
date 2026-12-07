@@ -140,6 +140,30 @@ impl Proxy {
         relay_core::atomic_write(&self.0, &serde_json::to_vec(&saved)?)?;
         saved.applied.write()
     }
+    pub fn retarget(&self, port: u16) -> Result<()> {
+        if !self.0.exists() {
+            return Ok(());
+        }
+        let previous: Snapshot = serde_json::from_slice(&fs::read(&self.0)?)?;
+        let server = format!("127.0.0.1:{port}");
+        if previous.applied.server == server || Settings::read()? != previous.applied {
+            return Ok(());
+        }
+        let next = Snapshot {
+            before: previous.before,
+            applied: Settings {
+                server,
+                ..previous.applied
+            },
+        };
+        next.applied.write()?;
+        if let Err(error) = relay_core::atomic_write(&self.0, &serde_json::to_vec(&next)?) {
+            let previous: Snapshot = serde_json::from_slice(&fs::read(&self.0)?)?;
+            previous.applied.write()?;
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +208,11 @@ mod tests {
         proxy.enable(engine.port)?;
         let result = (|| -> Result<()> {
             ensure!(proxy.active()?, "系统未选用 Relay 代理");
+            let spare = TcpListener::bind("127.0.0.1:0")?;
+            let spare_port = spare.local_addr()?.port();
+            proxy.retarget(spare_port)?;
+            ensure!(Settings::read()?.server == format!("127.0.0.1:{spare_port}"));
+            proxy.retarget(engine.port)?;
             unsafe {
                 let session = InternetOpenW(
                     wide("Relay integration test").as_ptr(),

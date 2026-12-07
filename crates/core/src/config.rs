@@ -2,6 +2,20 @@ use anyhow::{ensure, Context, Result};
 use serde_json::json;
 use serde_yaml::{Mapping, Value};
 
+pub fn mixed_port(raw: &str) -> Result<Option<u16>> {
+    let doc: Mapping = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
+    let value = doc.get("mixed-port").or_else(|| doc.get("port"));
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let port = value.as_u64().context("mixed-port 应为端口号")?;
+    ensure!(
+        (1..=u16::MAX as u64).contains(&port),
+        "mixed-port 应在 1-65535 之间"
+    );
+    Ok(Some(port as u16))
+}
+
 pub fn render(
     raw: &str,
     controller: u16,
@@ -77,10 +91,19 @@ pub fn render(
         options.insert(key.into(), value.into());
     }
     options.remove("file-descriptor");
+    #[cfg(windows)]
+    {
+        options.insert("device".into(), "Relay".into());
+        options.insert("strict-route".into(), false.into());
+        options.insert("stack".into(), "mips".into());
+        options.entry("mtu".into()).or_insert(1500.into());
+    }
     if let Some(fd) = fd {
         options.insert("file-descriptor".into(), fd.into());
         options.insert("stack".into(), "gvisor".into());
         options.insert("mtu".into(), 1500.into());
+    }
+    if tun {
         options.insert(
             "dns-hijack".into(),
             serde_yaml::to_value(["any:53", "tcp://any:53"])?,
@@ -91,6 +114,12 @@ pub fn render(
             .as_mapping_mut()
             .context("dns 应为映射")?;
         dns.insert("enable".into(), true.into());
+        dns.entry("enhanced-mode".into())
+            .or_insert("fake-ip".into());
+        if dns["enhanced-mode"] == "fake-ip" {
+            dns.entry("fake-ip-range".into())
+                .or_insert("198.18.0.1/16".into());
+        }
         dns.entry("nameserver".into())
             .or_insert(serde_yaml::to_value([
                 "https://1.1.1.1/dns-query",
@@ -99,4 +128,78 @@ pub fn render(
     }
     doc.insert("tun".into(), tunnel);
     Ok(serde_yaml::to_string(&doc)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mixed_port, render};
+    use serde_yaml::Value;
+
+    #[test]
+    fn reads_explicit_proxy_port() {
+        assert_eq!(
+            mixed_port("mixed-port: 7890\nrules: []").unwrap(),
+            Some(7890)
+        );
+        assert_eq!(mixed_port("port: 7891\nrules: []").unwrap(), Some(7891));
+        assert_eq!(mixed_port("rules: []").unwrap(), None);
+        assert!(mixed_port("mixed-port: 0\nrules: []").is_err());
+        assert!(mixed_port("mixed-port: '7890'\nrules: []").is_err());
+    }
+
+    #[test]
+    fn tun_enables_dns_without_replacing_user_policy() {
+        let raw = "rules: ['MATCH,DIRECT']\ndns:\n  enable: false\n  enhanced-mode: redir-host\n  nameserver: [223.5.5.5]\n  nameserver-policy:\n    '+.example.com': 1.1.1.1\ntun:\n  dns-hijack: []\n";
+        let config: Value =
+            serde_yaml::from_str(&render(raw, 19090, 17890, "", true, None).unwrap()).unwrap();
+        assert_eq!(config["dns"]["enable"], true);
+        assert_eq!(config["dns"]["enhanced-mode"], "redir-host");
+        assert_eq!(config["dns"]["nameserver"][0], "223.5.5.5");
+        assert_eq!(
+            config["dns"]["nameserver-policy"]["+.example.com"],
+            "1.1.1.1"
+        );
+        assert_eq!(config["tun"]["dns-hijack"][0], "any:53");
+        assert_eq!(config["tun"]["dns-hijack"][1], "tcp://any:53");
+    }
+
+    #[test]
+    fn android_tun_keeps_the_inherited_descriptor() {
+        let config: Value = serde_yaml::from_str(
+            &render("rules: ['MATCH,DIRECT']", 19090, 17890, "", true, Some(42)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["tun"]["file-descriptor"], 42);
+        assert_eq!(config["tun"]["stack"], "gvisor");
+        assert_eq!(config["tun"]["mtu"], 1500);
+        assert_eq!(config["dns"]["enable"], true);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_tun_has_its_own_adapter_and_dns_defaults() {
+        let config: Value = serde_yaml::from_str(
+            &render(
+                "rules: ['MATCH,DIRECT']\ntun:\n  device: Mihomo\n  stack: mixed\n  strict-route: true",
+                19090,
+                17890,
+                "",
+                true,
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["tun"]["device"], "Relay");
+        assert_eq!(config["tun"]["stack"], "mips");
+        assert_eq!(config["tun"]["auto-route"], true);
+        assert_eq!(config["tun"]["auto-detect-interface"], true);
+        assert_eq!(config["tun"]["strict-route"], false);
+        assert_eq!(config["dns"]["enhanced-mode"], "fake-ip");
+        assert_eq!(config["dns"]["fake-ip-range"], "198.18.0.1/16");
+        assert!(!config["dns"]["nameserver"]
+            .as_sequence()
+            .unwrap()
+            .is_empty());
+    }
 }

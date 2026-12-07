@@ -1,63 +1,129 @@
 <!doctype html>
-<html lang="zh-CN">
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Relay · 连接设置</title>
-  <link rel="stylesheet" href="/style.css" />
-  <header>
-    <strong><i aria-hidden="true"></i> Relay</strong
-    ><span id="health" role="status">正在连接</span>
-  </header>
-  <main>
-    <h1>连接设置</h1>
-    <section class="summary">
-      <div>
-        <h2>本机代理</h2>
-        <output id="endpoint">—</output>
+<html lang="zh-CN" data-type="software">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <title>Relay · 设置</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="app-bar settings-bar">
+      <div class="shell topbar">
+        <a class="skip-link" href="#main">跳到当前页面内容</a>
+        <strong class="brand">
+          <svg class="mark" viewBox="0 0 108 108" aria-hidden="true">
+            <rect width="108" height="108" rx="20" />
+            <path d="M32 78C32 52 49 56 49 36" />
+            <circle cx="73" cy="38" r="13" />
+            <circle class="dot" cx="73" cy="38" r="5" />
+          </svg>
+          Relay
+        </strong>
+        <span id="health" class="status" data-state="starting" role="status">
+          <i class="signal" aria-hidden="true"></i><span id="health-text">正在连接</span>
+        </span>
       </div>
-      <a id="panel" class="button" hidden>打开 zashboard ↗</a>
-    </section>
-    <section>
-      <h2>订阅</h2>
-      <form id="subscription">
-        <label for="url">Mihomo 订阅链接</label>
-        <div class="row">
-          <input
-            id="url"
-            type="url"
-            placeholder="https://"
-            required
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <button>导入或刷新</button>
+      <div class="shell settings-tabs" role="tablist" aria-label="Relay 设置">
+        <button type="button" id="tab-profiles" role="tab" aria-selected="true" aria-controls="view-profiles">配置</button>
+        <button type="button" id="tab-application" role="tab" aria-selected="false" aria-controls="view-application" tabindex="-1">应用</button>
+        <button type="button" id="tab-updates" role="tab" aria-selected="false" aria-controls="view-updates" tabindex="-1">更新</button>
+        <button type="button" id="tab-sync" role="tab" aria-selected="false" aria-controls="view-sync" tabindex="-1">同步</button>
+      </div>
+    </header>
+
+    <main id="main" class="shell settings-main" tabindex="-1">
+      <p id="startup" class="error-text startup-error" role="alert" hidden></p>
+      <section id="view-profiles" class="surface settings-card" role="tabpanel" aria-labelledby="tab-profiles" tabindex="0">
+        <div class="section-head">
+          <h1>配置管理</h1>
+          <button id="new" type="button" aria-expanded="false" aria-controls="create">新建配置</button>
         </div>
-      </form>
-    </section>
-    <section>
-      <div class="row heading">
-        <h2>配置文件</h2>
-        <label class="file"
-          >导入文件<input id="file" type="file" accept=".yaml,.yml,text/yaml"
-        /></label>
+        <form id="create" class="create-form" hidden>
+          <fieldset id="source" class="source" aria-label="配置来源">
+            <label><input type="radio" name="source" value="subscription" checked />订阅</label>
+            <label><input type="radio" name="source" value="local" />本地</label>
+          </fieldset>
+          <label>名称<input id="name" name="name" required maxlength="100" autocomplete="off" /></label>
+          <label id="subscription-field">订阅链接<input name="url" type="url" required autocomplete="off" spellcheck="false" /></label>
+          <label id="local-field" hidden>YAML 文件<input id="file" name="file" type="file" accept=".yaml,.yml,text/yaml,application/yaml,text/plain" required disabled /></label>
+          <div class="actions"><button>保存配置</button><button type="button" class="secondary" id="cancel-create">取消</button></div>
+        </form>
+        <p id="empty" class="empty" hidden>添加订阅或导入 YAML，然后选中一份配置启用。</p>
+        <ul id="profiles" class="profiles" aria-label="已保存的配置"></ul>
+      </section>
+
+      <div id="view-application" class="settings-stack" role="tabpanel" aria-labelledby="tab-application" tabindex="0" hidden>
+        <section class="surface settings-card">
+          <h1>本机连接</h1>
+          <div class="section-head connection">
+            <div>
+              <span class="label">代理地址</span>
+              <output id="endpoint">—</output>
+              <p id="port-source" class="hint"></p>
+            </div>
+            <a id="panel" class="button secondary" hidden>打开 zashboard <span aria-hidden="true">↗</span></a>
+          </div>
+        </section>
+
+        <section class="surface settings-card">
+          <h2>监听端口</h2>
+          <form id="ports" class="fields">
+            <label>Relay 设置页端口<input name="settings" type="number" min="1" max="65535" placeholder="自动" /></label>
+            <label>zashboard 控制器端口<input name="controller" type="number" min="1" max="65535" placeholder="自动" /></label>
+            <p id="listening" class="hint"></p>
+            <p class="hint">留空时自动分配。保存后重启 Relay 生效。</p>
+            <button class="secondary">保存端口</button>
+          </form>
+        </section>
       </div>
-      <label for="yaml">Mihomo YAML</label>
-      <textarea
-        id="yaml"
-        rows="11"
-        spellcheck="false"
-        autocapitalize="off"
-      ></textarea>
-      <button id="save">校验并应用</button>
-    </section>
-    <section>
-      <h2>组件更新</h2>
-      <div class="row">
-        <button id="update-ui" class="secondary">更新 zashboard</button>
-        <button id="update-core" class="secondary" hidden>更新 Mihomo</button>
-      </div>
-    </section>
-  </main>
-  <div id="notice" role="status" hidden></div>
-  <script src="/app.js" defer></script>
+
+      <section id="view-updates" class="surface settings-card" role="tabpanel" aria-labelledby="tab-updates" tabindex="0" hidden>
+        <h1>组件更新</h1>
+        <div class="component">
+          <h2>zashboard</h2>
+          <button id="update-ui" class="secondary">更新 zashboard</button>
+        </div>
+        <div class="component">
+          <div>
+            <h2>Mihomo</h2>
+            <p id="android-update" class="hint" hidden>随 Relay APK 更新。</p>
+          </div>
+          <button id="update-core" class="secondary" hidden>更新 Mihomo</button>
+        </div>
+      </section>
+
+      <section id="view-sync" class="surface settings-card" role="tabpanel" aria-labelledby="tab-sync" tabindex="0" hidden>
+        <h1>多端同步</h1>
+        <p class="hint">同步当前启用的 YAML 和订阅地址。</p>
+        <form id="destination" class="fields">
+          <label>存储服务<select name="provider"><option value="s3">S3 兼容存储</option><option value="webdav">WebDAV</option></select></label>
+          <label><span id="endpoint-label">S3 服务地址</span><input name="endpoint" type="url" required /></label>
+          <div id="s3-fields" class="fields">
+            <label>区域<input name="region" value="us-east-1" required /></label>
+            <label>桶名称<input name="bucket" required /></label>
+            <label>对象路径<input name="key" value="relay/profile.json" required /></label>
+          </div>
+          <label><span id="account-label">Access Key ID</span><input name="account" autocomplete="off" /></label>
+          <label><span id="secret-label">Secret Access Key</span><input name="secret" type="password" autocomplete="new-password" /></label>
+          <button class="secondary">保存同步设置</button>
+        </form>
+        <div class="actions sync-actions" id="sync-actions">
+          <button class="secondary" data-operation="test">测试连接</button>
+          <button class="secondary" data-operation="upload">上传本机配置</button>
+          <button class="secondary" data-operation="pull">拉取并应用</button>
+        </div>
+        <div id="conflict" hidden>
+          <p></p>
+          <div class="actions"><button id="confirm-sync"></button><button class="secondary" id="cancel-sync">取消</button></div>
+        </div>
+        <output id="sync-status" class="hint" role="status"></output>
+      </section>
+    </main>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <script src="/common.js" defer></script>
+    <script src="/app.js" defer></script>
+  </body>
 </html>
