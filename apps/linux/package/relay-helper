@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -I
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+
+CORE_STORE = Path("/var/lib/relay/cores")
+BUNDLED_CORE = Path("/usr/lib/relay/mihomo")
+
+
+def authorize(binary):
+    if binary != BUNDLED_CORE and not (
+        binary.parent == CORE_STORE and re.fullmatch(r"core-[0-9a-f]{64}", binary.name)
+    ):
+        raise ValueError("无效的核心路径")
+    metadata = binary.lstat()
+    if not binary.is_file() or binary.is_symlink() or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+        raise ValueError("核心必须由 root 安装且不可被普通用户修改")
+    subprocess.run(
+        ["/usr/sbin/setcap", "cap_net_admin,cap_net_raw=ep", str(binary)],
+        check=True,
+    )
+
+
+def update(proxy_port):
+    port = int(proxy_port)
+    if not 0 <= port <= 65535:
+        raise ValueError("无效的代理端口")
+    proxies = {}
+    if port:
+        proxies = {"https": f"http://127.0.0.1:{port}"}
+    client = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    request = urllib.request.Request(
+        "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
+        headers={"User-Agent": "relay-client"},
+    )
+    with client.open(request, timeout=30) as response:
+        release = json.loads(response.read(2_000_001))
+    tag = release["tag_name"]
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("上游核心版本无效")
+    name = f"mihomo-linux-amd64-compatible-{tag}.gz"
+    asset = next(item for item in release["assets"] if item["name"] == name)
+    digest = asset["digest"]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("上游未提供有效 SHA-256")
+    expected = digest.removeprefix("sha256:")
+    url = f"https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{name}"
+    with client.open(url, timeout=180) as response:
+        archive = response.read((128 << 20) + 1)
+    if len(archive) > 128 << 20 or hashlib.sha256(archive).hexdigest() != expected:
+        raise ValueError("核心下载校验失败")
+    with gzip.GzipFile(fileobj=io.BytesIO(archive)) as compressed:
+        executable = compressed.read((256 << 20) + 1)
+    if len(executable) > 256 << 20 or executable[:4] != b"\x7fELF":
+        raise ValueError("核心发布包无效")
+    CORE_STORE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    target = CORE_STORE / f"core-{expected}"
+    with tempfile.NamedTemporaryFile(dir=CORE_STORE, delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(executable)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.fchmod(temporary.fileno(), 0o755)
+        except BaseException:
+            temporary_path.unlink()
+            raise
+    try:
+        os.replace(temporary_path, target)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    authorize(target)
+    print(expected)
+
+
+def main():
+    if os.geteuid() != 0:
+        raise PermissionError("请通过系统授权执行此操作")
+    os.umask(0o022)
+    if len(sys.argv) != 3:
+        raise ValueError("缺少操作参数")
+    if sys.argv[1] == "tun":
+        authorize(Path(sys.argv[2]))
+        return
+    if sys.argv[1] == "update":
+        update(sys.argv[2])
+        return
+    raise ValueError("未知操作")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

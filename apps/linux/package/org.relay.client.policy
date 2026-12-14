@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Relay</vendor>
+  <action id="org.relay.client.manage-core">
+    <description>Manage the Relay Mihomo core</description>
+    <description xml:lang="zh_CN">管理 Relay 的 Mihomo 核心</description>
+    <message>Authentication is required to enable Relay TUN or install an official core update.</message>
+    <message xml:lang="zh_CN">开启 Relay TUN 或安装官方核心更新需要系统授权。</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/relay/relay-helper</annotate>
+  </action>
+</policyconfig>

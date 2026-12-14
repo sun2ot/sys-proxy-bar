@@ -5,8 +5,11 @@ mod profiles;
 mod sync;
 #[cfg(windows)]
 mod update;
+#[cfg(target_os = "linux")]
+#[path = "update_linux.rs"]
+mod update;
 mod web;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use update::active_binary;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -48,7 +51,7 @@ pub struct Engine {
     controller: u16,
     pub port: u16,
     start_error: Option<String>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     proxy_changed: Option<Box<dyn Fn(u16) -> Result<()> + Send>>,
     secret: String,
     child: Option<Child>,
@@ -147,7 +150,7 @@ impl Engine {
             controller,
             port,
             start_error: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             proxy_changed: None,
             secret: Uuid::new_v4().simple().to_string(),
             child: None,
@@ -165,7 +168,7 @@ impl Engine {
     pub fn configured(&self) -> bool {
         self.profiles.active.is_some()
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn on_proxy_changed(&mut self, update: impl Fn(u16) -> Result<()> + Send + 'static) {
         self.proxy_changed = Some(Box::new(update));
     }
@@ -196,7 +199,7 @@ impl Engine {
             use std::os::unix::process::CommandExt;
             unsafe {
                 cmd.pre_exec(move || {
-                    #[cfg(target_os = "android")]
+                    #[cfg(any(target_os = "android", target_os = "linux"))]
                     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0
                         || libc::getppid() == 1
                     {
@@ -321,7 +324,7 @@ impl Engine {
         )
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn reload(&mut self, path: &Path) -> Result<()> {
         let log_offset = fs::metadata(self.dir.join("mihomo.log"))?.len();
         self.api("PUT", "/configs?force=true")
@@ -360,7 +363,7 @@ impl Engine {
             }
         };
         let applied = (|| {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if self.running() {
                 self.reload(candidate.path())?;
                 candidate.persist(self.dir.join("runtime.yaml"))?;
@@ -372,7 +375,7 @@ impl Engine {
         })();
         if let Err(error) = applied {
             (self.tun, self.fd) = previous;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if self.running() {
                 self.reload(&self.dir.join("runtime.yaml"))
                     .context(format!("模式切换失败，恢复原模式也失败：{error:#}"))?;
@@ -437,7 +440,7 @@ impl Engine {
         self.port = next_port;
         let applied = (|| {
             self.launch()?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if next_port != previous_port {
                 if let Some(update) = &self.proxy_changed {
                     update(next_port)?;
@@ -452,7 +455,7 @@ impl Engine {
                 self.start()
                     .context(format!("启用失败，恢复原配置也失败：{error:#}"))?;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if next_port != previous_port {
                 if let Some(update) = &self.proxy_changed {
                     update(previous_port)
@@ -469,7 +472,7 @@ impl Engine {
             "profiles":self.profiles.summary(), "proxyFromYaml":config::mixed_port(self.active_yaml()).ok().flatten().is_some(),
             "ports":self.ports, "settingsPort":self.settings_port, "controllerPort":self.controller,
             "startError":self.start_error,
-            "windows":cfg!(windows)})
+            "windows":cfg!(windows), "desktop":cfg!(any(windows, target_os = "linux"))})
     }
     fn download(&mut self, url: &str) -> Result<ureq::Request> {
         let mut builder = ureq::AgentBuilder::new().try_proxy_from_env(true);
@@ -518,7 +521,7 @@ impl Engine {
                     .timeout(Duration::from_secs(180))
                     .call()?;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             "update-core" => self.update_binary()?,
             _ => bail!("未知操作"),
         }

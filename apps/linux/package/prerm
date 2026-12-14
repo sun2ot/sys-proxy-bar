@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    remove|upgrade|deconfigure)
+        loginctl list-users --no-legend | while read -r uid username rest; do
+            if [ -S "/run/user/$uid/bus" ]; then
+                runuser -u "$username" -- env \
+                    XDG_RUNTIME_DIR="/run/user/$uid" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+                    systemctl --user stop relay.service
+            fi
+        done
+        ;;
+esac

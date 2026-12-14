@@ -1,4 +1,4 @@
-param([ValidateSet('windows','android')][string]$Platform = 'windows')
+param([ValidateSet('windows','android','linux')][string]$Platform = 'windows')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $cache = Join-Path $root 'build/downloads'
@@ -46,9 +46,21 @@ if ($Platform -eq 'android') {
     }
     return
 }
-$core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79'
+$archives = @($dashboard)
+if ($Platform -eq 'linux') {
+    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" '2763f5b414527f7baf6dc57e3f82f3ab561eedf34bfd7c2f2cde1f7e592efe06'
+    $inputStream = [IO.File]::OpenRead($core)
+    $gzip = [IO.Compression.GZipStream]::new($inputStream, [IO.Compression.CompressionMode]::Decompress)
+    $outputStream = [IO.File]::Create("$out/mihomo")
+    try { $gzip.CopyTo($outputStream) }
+    finally { $outputStream.Dispose(); $gzip.Dispose(); $inputStream.Dispose() }
+}
+if ($Platform -eq 'windows') {
+    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79'
+    $archives += $core
+}
 Copy-Item "$root/notices/zashboard-LICENSE.txt" -Destination $out -Force
-foreach ($archive in $dashboard,$core) {
+foreach ($archive in $archives) {
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
         if ($archive -eq $core) {

@@ -4,7 +4,7 @@ const syncForm = el("destination");
 const tabList = document.querySelector(".settings-tabs");
 const tabs = [...tabList.querySelectorAll('[role="tab"]')];
 let busy = false;
-let windowsClient = false;
+let desktopClient = false;
 let savedForm = "";
 let pending;
 
@@ -41,13 +41,13 @@ function showHealth(state) {
 }
 
 function render(state, fillPorts = false) {
-  windowsClient = state.windows;
+  desktopClient = state.desktop;
   el("panel").href = state.panel;
   showHealth(state);
   el("endpoint").textContent = `127.0.0.1:${state.port}`;
   el("port-source").textContent = state.proxyFromYaml ? "来自已启用的 YAML" : "代理端口已自动分配";
-  el("update-core").hidden = !state.windows;
-  el("android-update").hidden = state.windows;
+  el("update-core").hidden = !state.desktop;
+  el("android-update").hidden = state.desktop;
   el("startup").textContent = state.startError || "";
   el("startup").hidden = !state.startError;
   el("listening").textContent = `当前设置页 ${state.settingsPort} · 控制器 ${state.controllerPort}`;
@@ -79,7 +79,7 @@ function profileRow(profile, running) {
   edit.href = `/editor?id=${encodeURIComponent(profile.id)}#${access}`;
   edit.onclick = (event) => {
     if (busy) { event.preventDefault(); return; }
-    if (!windowsClient || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!desktopClient || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const popup = window.open("", "_blank", "popup,width=1120,height=800");
     if (!popup) return;
     event.preventDefault();

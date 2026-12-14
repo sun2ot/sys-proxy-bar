@@ -1,5 +1,7 @@
-#![cfg(windows)]
-use anyhow::{ensure, Context, Result};
+#![cfg(any(windows, target_os = "linux"))]
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{ensure, Result};
 use relay_core::{install_ui, serve, Engine};
 use serde_json::{json, Value};
 use std::{
@@ -24,6 +26,7 @@ fn request(url: &str, action: &str, body: Value) -> Result<Value> {
 }
 
 #[test]
+#[cfg(windows)]
 #[ignore = "requires local S3 and WebDAV servers and the packaged Windows core"]
 fn two_devices_sync_with_conflicts() -> Result<()> {
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -120,6 +123,7 @@ fn two_devices_sync_with_conflicts() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
 #[ignore = "downloads the official releases; requires packaged Windows assets"]
 fn independent_component_updates() -> Result<()> {
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -163,16 +167,19 @@ fn independent_component_updates() -> Result<()> {
     Ok(())
 }
 
-// Run against the official distribution staged by scripts/components.ps1 windows.
 #[test]
 #[ignore = "requires official Mihomo and zashboard release assets"]
 fn real_subscription_panel_and_proxy_rollback() -> Result<()> {
+    let (platform, executable) = match cfg!(windows) {
+        true => ("windows", "mihomo.exe"),
+        false => ("linux", "mihomo"),
+    };
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../build/components/windows")
+        .join(format!("../../build/components/{platform}"))
         .canonicalize()?;
     let data = tempfile::tempdir()?;
     install_ui(&seed.join("ui"), &data.path().join("ui"))?;
-    let mut engine = Engine::open(data.path().to_owned(), seed.join("mihomo.exe"))?;
+    let mut engine = Engine::open(data.path().to_owned(), seed.join(executable))?;
     engine.start()?;
     let proxy = engine.port;
     let panel = engine.panel();
@@ -273,10 +280,14 @@ fn real_subscription_panel_and_proxy_rollback() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires the packaged Windows core"]
+#[ignore = "requires the packaged desktop core"]
 fn explicit_mixed_port_is_used() -> Result<()> {
+    let (platform, executable) = match cfg!(windows) {
+        true => ("windows", "mihomo.exe"),
+        false => ("linux", "mihomo"),
+    };
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../build/components/windows")
+        .join(format!("../../build/components/{platform}"))
         .canonicalize()?;
     let probe = TcpListener::bind("127.0.0.1:0")?;
     let port = probe.local_addr()?.port();
@@ -290,7 +301,7 @@ fn explicit_mixed_port_is_used() -> Result<()> {
             "yaml":format!("mixed-port: {port}\nrules: ['MATCH,DIRECT']\n")
         }))?,
     )?;
-    let binary = seed.join("mihomo.exe");
+    let binary = seed.join(executable);
     let mut engine = Engine::open(data.path().to_owned(), binary.clone())?;
     assert_eq!(engine.port, port);
     engine.start()?;
@@ -342,6 +353,7 @@ fn explicit_mixed_port_is_used() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
 #[ignore = "requires the packaged Windows core"]
 fn tun_failure_preserves_live_controller_and_connections() -> Result<()> {
     use std::io::Read;
@@ -401,6 +413,7 @@ fn tun_failure_preserves_live_controller_and_connections() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
 #[ignore = "requires Administrator privileges and the packaged Windows core"]
 fn windows_tun_routes_tcp_udp_and_dns() -> Result<()> {
     use std::io::Read;

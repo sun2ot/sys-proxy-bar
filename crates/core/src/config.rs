@@ -98,6 +98,12 @@ pub fn render(
         options.insert("stack".into(), "mips".into());
         options.entry("mtu".into()).or_insert(1500.into());
     }
+    #[cfg(target_os = "linux")]
+    {
+        options.insert("device".into(), "Relay".into());
+        options.entry("stack".into()).or_insert("gvisor".into());
+        options.entry("mtu".into()).or_insert(1500.into());
+    }
     if let Some(fd) = fd {
         options.insert("file-descriptor".into(), fd.into());
         options.insert("stack".into(), "gvisor".into());

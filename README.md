@@ -1,10 +1,16 @@
 # Relay
 
-Relay 在 Windows 和 Android 上运行本机 Mihomo，并提供内置设置页和 zashboard。两个客户端分别保存自己的订阅和配置，可以独立使用。
+Relay 在 Windows、Kubuntu 和 Android 上运行本机 Mihomo，并提供内置设置页和 zashboard。各客户端分别保存自己的订阅和配置，可以独立使用。
 
 ## 使用
 
 **Windows x64**　解压完整发行包，运行 `Relay.exe`。首次启动会打开配置管理。启用一份配置后，单击通知区域图标进入 zashboard。右键菜单可重新打开设置、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。切换配置时，系统代理随 `mixed-port` 变更。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
+
+**Kubuntu 26.04 LTS amd64**　在安装包所在目录运行 `sudo apt install ./Relay-0.2.2-kubuntu-26.04-amd64.deb`，然后从应用菜单启动 Relay。首次打开配置管理；托盘单击、右键菜单、系统代理和 TUN 开关与 Windows 一致。设置页、独立编辑窗口和 zashboard 复用同一份界面。支持 Plasma 的 StatusNotifierItem 托盘，无需 X11 托盘兼容层。
+
+Linux 系统代理同时更新 KDE 和 GSettings，切换配置时跟随 `mixed-port`。关闭代理、退出、注销或用户服务异常终止后会恢复 Relay 接管的设置，保留用户另行修改的字段。数据位于 `${XDG_DATA_HOME:-$HOME/.local/share}/relay`。客户端通过 `systemd --user` 管理，停止服务时一并清理核心进程。
+
+首次开启 Linux TUN 通过 KDE 的系统授权窗口，仅给 root 所有的官方 Mihomo 文件授予网络能力；客户端、设置页和浏览器继续使用普通用户权限。更换已授权文件后会重新授权。TUN 使用 `Relay` 网卡，自动设置路由与 DNS 劫持，默认 gVisor 协议栈；已指定的协议栈、DNS 上游和路由排除继续生效。配置仍由真实核心校验，失败时回退。
 
 **Android 10 及以上**　安装 APK，打开 Relay，选择「订阅与配置」。启用配置后点「连接 VPN」并同意系统授权。「打开 zashboard」会在应用内进入本机面板。VPN 通过系统 TUN 路由 IPv4 和 IPv6，Relay 自身排除在 VPN 路由外，以便核心连接上游。「断开 VPN」释放隧道，保留设置页和本机代理入口。支持 arm64-v8a 和 x86_64。
 
@@ -40,7 +46,7 @@ Windows 在独立浏览器窗口编辑配置，Android 在应用内打开编辑�
 
 ## 组件更新
 
-两端都可在「更新」选项卡更新 zashboard。Windows 客户端从官方 GitHub Release 获取 Mihomo，校验发布资产的 SHA-256，并在新核心启动后切换版本记录。Android 通过安装相同签名的新 APK 更新 Mihomo。初次运行所需的核心和面板均随包提供。
+各端都可在「更新」选项卡更新 zashboard。Windows 和 Linux 客户端从官方 GitHub Release 获取 Mihomo，校验发布资产的 SHA-256，并在新核心启动后切换版本记录。Linux 更新需要系统授权，新核心保存在 root 管理的 `/var/lib/relay/cores`，失败时沿用旧核心。Android 通过安装相同签名的新 APK 更新 Mihomo。初次运行所需的核心和面板均随包提供。
 
 ## 从源码构建
 
@@ -53,6 +59,14 @@ CodeMirror 已随源码打包，可离线编辑。修改 `ui/editor.js` 或编�
 ```
 
 产物为 `build/Relay-windows-x64.zip`。开发时可以直接启动 `build/components/windows/Relay.exe`。
+
+Linux deb 可以直接在 Windows 上构建，**不使用 WSL 或 Docker**。需要 PowerShell 7、Rust stable 和 Python 3.11 以上。脚本在 `build/tooling` 安装固定版本的 Zig 和 cargo-zigbuild，交叉编译到 Linux amd64、glibc 2.35 基线，再生成标准 Debian 包。Linux 主机也可用 PowerShell 7 执行同一脚本，使用本机 Rust 编译器构建。
+
+```powershell
+./scripts/build-linux.ps1 -Python python
+```
+
+若 Python 不在 PATH 中，`-Python` 传入其完整路径。产物为 `build/Relay-0.2.2-kubuntu-26.04-amd64.deb` 和同名 `.deb.sha256`。包内包含官方 Mihomo、zashboard、应用菜单入口、用户服务和授权策略。安装时由 apt 安装桌面依赖；包升级或移除会先停止用户服务并恢复代理，`apt purge relay` 还会删除系统核心更新缓存，保留各用户的配置。
 
 Android 构建使用 JDK 17、Go、Android SDK Platform 35、Build Tools 35.0.0 和 NDK 27.2.12479018。设置 `JAVA_HOME`、`ANDROID_HOME`，确保 PATH 中有 `go.exe`。脚本校验官方 Mihomo 源码归档，使用 Go 1.26.0 和上游 `cmfa,with_gvisor` 标签构建适用于普通 Android 应用的核心，并用 SDK 自带工具签署 APK。
 
@@ -85,11 +99,31 @@ cargo test -p relay-core real_subscription_panel_and_proxy_rollback -- --ignored
 
 Android 设备验证可以通过 `adb install -r build/android/Relay-debug.apk` 安装。打开连接设置、导入配置、授权 VPN 后，用浏览器访问站点，在 zashboard 的「连接」中核对流量，最后断开并检查系统 VPN 状态。
 
+Linux 真实核心验证在 Linux 上执行，先运行 `pwsh ./scripts/components.ps1 linux` 并执行 `chmod +x build/components/linux/mihomo`，再运行：
+
+```sh
+cargo test -p relay-core real_subscription_panel_and_proxy_rollback -- --ignored
+cargo test -p relay-core explicit_mixed_port_is_used -- --ignored
+```
+
+KDE 系统代理恢复测试使用临时配置和隔离的 D-Bus 会话，不修改当前桌面的代理：
+
+```sh
+config_dir=$(mktemp -d)
+touch "$config_dir/relay-proxy-test"
+dbus-run-session -- env XDG_CONFIG_HOME="$config_dir" GSETTINGS_BACKEND=keyfile \
+  cargo test -p relay-linux kde_proxy_retargets_and_restores_owned_settings -- --ignored
+```
+
+Kubuntu 桌面验收：安装 deb 后从应用菜单启动，导入配置，检查托盘四种状态、编辑窗口和面板；开启系统代理后切换到不同 `mixed-port` 的配置，再退出并核对 KDE 原代理设置。开启 TUN 时确认系统授权，检查网页和 DNS 连通性，关闭后检查路由恢复；拒绝授权时核心和面板应继续可用。开启系统代理后执行 `systemctl --user kill --signal=KILL relay.service`，确认服务清理核心和代理。卸载前无需手工关闭客户端。
+
+Windows 交叉编译和 deb 结构检查不能替代上述 Kubuntu 桌面验收。
+
 验证截图集中放在 `build/qa`，Android 截图位于 `build/qa/android/screenshots`，网页截图位于 `build/qa/web/screenshots`。
 
 ## 代码和上游
 
-`crates/core/` 包含共享 Rust 逻辑，`ui/` 提供订阅与配置页，`apps/windows/` 管理通知区域和系统代理，`apps/android/` 包含 Rust JNI 桥接和 Android `VpnService`。
+`crates/core/` 包含共享 Rust 逻辑，`ui/` 提供订阅与配置页，`apps/windows/` 管理 Windows 通知区域和系统代理，`apps/linux/` 管理 Plasma 托盘、系统代理、授权和 deb 安装资源，`apps/android/` 包含 Rust JNI 桥接和 Android `VpnService`。
 
 - Mihomo 源码与发行版：<https://github.com/MetaCubeX/mihomo>
 - Windows TUN 配置与运行时更新流程参考 clash-verge-rev 和 FlClash：<https://github.com/clash-verge-rev/clash-verge-rev>、<https://github.com/chen08209/FlClash>。

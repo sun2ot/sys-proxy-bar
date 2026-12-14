@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Relay
+Comment=Manage proxy subscriptions and connections
+Comment[zh_CN]=管理代理订阅与连接
+Exec=relay
+Icon=relay
+Terminal=false
+Categories=Network;
+StartupNotify=false
