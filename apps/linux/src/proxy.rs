@@ -7,8 +7,9 @@ use std::{
     process::Command,
 };
 
-const KDE_KEYS: [&str; 7] = [
+const KDE_KEYS: [&str; 8] = [
     "ProxyType",
+    "Proxy Config Script",
     "httpProxy",
     "httpsProxy",
     "ftpProxy",
@@ -88,26 +89,32 @@ impl Settings {
         Ok(Self { kde, gnome })
     }
 
-    fn with_port(&self, port: u16) -> Self {
+    fn with_network(
+        &self,
+        port: u16,
+        settings: &relay_core::NetworkSettings,
+        pac: Option<&str>,
+    ) -> Self {
         let mut next = self.clone();
         for (key, value) in [
-            ("ProxyType", "1".into()),
+            ("ProxyType", if pac.is_some() { "2" } else { "1" }.into()),
+            ("Proxy Config Script", pac.unwrap_or_default().into()),
             ("httpProxy", format!("http://127.0.0.1 {port}")),
             ("httpsProxy", format!("http://127.0.0.1 {port}")),
             ("ftpProxy", format!("http://127.0.0.1 {port}")),
             ("socksProxy", format!("socks://127.0.0.1 {port}")),
-            ("NoProxyFor", "localhost,127.0.0.0/8,::1".into()),
+            ("NoProxyFor", settings.bypass_domain.join(",")),
             ("ReversedException", "false".into()),
         ] {
             next.kde.insert(key.into(), Some(value));
         }
         for (suffix, key) in GNOME_KEYS {
             let value = match key {
-                "mode" => "'manual'".into(),
+                "mode" => if pac.is_some() { "'auto'" } else { "'manual'" }.into(),
                 "host" => "'127.0.0.1'".into(),
                 "port" => port.to_string(),
-                "ignore-hosts" => "['localhost', '127.0.0.0/8', '::1']".into(),
-                "autoconfig-url" => "''".into(),
+                "ignore-hosts" => serde_json::to_string(&settings.bypass_domain).unwrap(),
+                "autoconfig-url" => format!("'{}'", pac.unwrap_or_default()),
                 _ => "false".into(),
             };
             next.gnome.insert(format!("{suffix}/{key}"), value);
@@ -184,7 +191,7 @@ impl Proxy {
             if current.kde[key] == *value {
                 current
                     .kde
-                    .insert(key.clone(), saved.before.kde[key].clone());
+                    .insert(key.clone(), saved.before.kde.get(key).cloned().flatten());
             }
         }
         for (key, value) in &saved.applied.gnome {
@@ -199,11 +206,21 @@ impl Proxy {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn enable(&self, port: u16) -> Result<()> {
+        self.enable_with_network(port, &relay_core::NetworkSettings::default(), None)
+    }
+
+    pub fn enable_with_network(
+        &self,
+        port: u16,
+        settings: &relay_core::NetworkSettings,
+        pac: Option<&str>,
+    ) -> Result<()> {
         self.restore()?;
         let before = Settings::read()?;
         let saved = Snapshot {
-            applied: before.with_port(port),
+            applied: before.with_network(port, settings, pac),
             before,
         };
         relay_core::atomic_write(&self.0, &serde_json::to_vec(&saved)?)?;
@@ -220,8 +237,22 @@ impl Proxy {
             return Ok(());
         }
         let previous: Snapshot = serde_json::from_slice(&fs::read(&self.0)?)?;
+        let mut applied = previous.applied.clone();
+        for (key, value) in [
+            ("httpProxy", format!("http://127.0.0.1 {port}")),
+            ("httpsProxy", format!("http://127.0.0.1 {port}")),
+            ("ftpProxy", format!("http://127.0.0.1 {port}")),
+            ("socksProxy", format!("socks://127.0.0.1 {port}")),
+        ] {
+            applied.kde.insert(key.into(), Some(value));
+        }
+        for suffix in [".http", ".https", ".ftp", ".socks"] {
+            applied
+                .gnome
+                .insert(format!("{suffix}/port"), port.to_string());
+        }
         let next = Snapshot {
-            applied: previous.applied.with_port(port),
+            applied,
             before: previous.before.clone(),
         };
         relay_core::atomic_write(&self.0, &serde_json::to_vec(&next)?)?;

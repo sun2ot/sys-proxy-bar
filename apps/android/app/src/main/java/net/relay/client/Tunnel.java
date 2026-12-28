@@ -23,6 +23,7 @@ public final class Tunnel extends VpnService {
   private static Tunnel active;
   private ParcelFileDescriptor device;
   private AppRouting routing;
+  private int proxyPort;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Runnable checkCore = () -> Client.worker.execute(this::checkConnection);
 
@@ -75,7 +76,7 @@ public final class Tunnel extends VpnService {
           if (device != null) return;
           try {
             AppRouting saved = AppRouting.load(this);
-            establish(builder(saved), saved);
+            establish(saved, VpnNetwork.load(this));
             active = this;
             Client.lastError = "";
             setState(this, State.CONNECTED);
@@ -93,23 +94,18 @@ public final class Tunnel extends VpnService {
         this, 0, new Intent(this, Home.class), PendingIntent.FLAG_IMMUTABLE);
   }
 
-  private Builder builder(AppRouting policy) throws IOException {
+  private Builder builder(AppRouting policy, VpnNetwork network) throws IOException {
     Builder vpn = new Builder()
         .setSession("Relay")
-        .setMtu(1500)
-        .addAddress("172.19.0.1", 30)
-        .addRoute("0.0.0.0", 0)
-        .addAddress("fdfe:dcba:9876::1", 126)
-        .addRoute("::", 0)
-        .addDnsServer("172.19.0.2")
         .setBlocking(false)
         .setConfigureIntent(openHome());
+    network.apply(vpn);
     policy.apply(this, vpn);
     return vpn;
   }
 
-  private void establish(Builder builder, AppRouting policy) throws IOException {
-    ParcelFileDescriptor next = builder.establish();
+  private void establish(AppRouting policy,VpnNetwork network) throws IOException {
+    ParcelFileDescriptor next = builder(policy,network).establish();
     if (next == null) throw new IOException("VPN 授权已失效");
     try {
       Client.call(this, 2, next.getFd());
@@ -121,13 +117,14 @@ public final class Tunnel extends VpnService {
     ParcelFileDescriptor previous = device;
     device = next;
     routing = policy;
+    proxyPort = network.proxyPort();
     if (previous != null) previous.close();
   }
 
   static void saveRouting(Context context, AppRouting next) throws IOException {
+    next.validateAllowList(context);
     Tunnel tunnel = active;
     if (tunnel == null) {
-      next.validateAllowList(context);
       next.save(context);
       return;
     }
@@ -137,18 +134,31 @@ public final class Tunnel extends VpnService {
       tunnel.routing = next;
       return;
     }
-    Builder builder = tunnel.builder(next);
+    VpnNetwork network=VpnNetwork.load(tunnel);
     try {
-      tunnel.establish(builder, next);
+      tunnel.establish(next,network);
       next.save(context);
     } catch (IOException | RuntimeException error) {
       try {
-        tunnel.establish(tunnel.builder(previous), previous);
+        tunnel.establish(previous,network);
       } catch (IOException | RuntimeException restoreError) {
         tunnel.stopTunnel(0);
         throw new IOException("应用名单失败，VPN 已断开：" + error.getMessage(), restoreError);
       }
       throw error;
+    }
+  }
+
+  static void refreshProxyPort() throws IOException {
+    Tunnel tunnel=active;
+    if(tunnel==null||tunnel.proxyPort==0) return;
+    VpnNetwork network=VpnNetwork.load(tunnel);
+    if(network.proxyPort()==tunnel.proxyPort) return;
+    try {
+      tunnel.establish(tunnel.routing,network);
+    } catch(IOException|RuntimeException error) {
+      tunnel.stopTunnel(0);
+      throw new IOException("代理端口已改变，VPN 已断开",error);
     }
   }
 

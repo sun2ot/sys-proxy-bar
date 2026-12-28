@@ -1,0 +1,200 @@
+import { expect, open, test } from "nsh/test";
+
+type Request = { command: string; params: Record<string, unknown> };
+function fixture() {
+  let running = true, connected = false, mode = "rule", selected = "DIRECT";
+  const commands: Request[] = [];
+  const profiles = [{ id: "p1", name: "测试配置", active: true, remote: false }];
+  const snapshot = () => ({ status: { running, port: 7890, profiles, ports: {} }, runtime: {
+    mode, version: "fixture", uptimeSeconds: 12,
+    proxies: mode === "direct" ? [] : [{ name: mode === "global" ? "GLOBAL" : "代理选择", selectable: true, type: "Selector", now: selected, all: [{ name: "DIRECT", type: "Direct" }, { name: "测试节点", type: "Socks5", delay: 127 }] }],
+    connections: [{ id: "conn", metadata: { host: "fixture.invalid" }, rule: "MATCH", upload: 100, download: 200 }],
+    rules: [{type:"MATCH",payload:"fixture-rule",proxy:"DIRECT"}],
+    logs: [{type:"info",text:"fixture-log"}],
+    traffic: { up: 1024, down: 2048, uploadTotal: 4096, downloadTotal: 8192 },
+  } });
+  const handlers = {
+    "client.command": (payload: unknown) => {
+      const request = payload as Request;
+      commands.push(request);
+      if (request.command === "exit-ip") return mode === "global" ?
+        { ip: "203.0.113.4", countryCode: "JP", country: "日本", organization: "示例代理", source: "fixture", route: "mihomo" } :
+        { ip: "198.51.100.7", countryCode: "US", country: "美国", organization: "示例网络", source: "fixture", route: "mihomo" };
+      if (request.command === "mode-set") mode = String(request.params.mode);
+      if (request.command === "proxy-select") selected = String(request.params.name);
+      if (request.command === "start") running = true;
+      if (request.command === "stop") running = false;
+      if (request.command === "rules-read") return {configured:true,id:"p1",revision:"r1",original:["DOMAIN,fixture-rule,DIRECT","MATCH,DIRECT"],effective:["DOMAIN,fixture-rule,DIRECT","MATCH,DIRECT"],overlay:{prepend:[],append:[],delete:[],replace:{}},policies:["DIRECT","REJECT"],ruleSets:[],subRules:[],providers:[]};
+      if (request.command === "profile-read") return { id: "p1", name: "测试配置", yaml: "mode: rule", revision: "r1" };
+      if (request.command === "profile-create") profiles.push({ id: "p2", name: String(request.params.name), active: false, remote: false });
+      return snapshot();
+    },
+    "vpn.state": () => ({ connected, state: connected ? "connected" : "off" }),
+    "vpn.toggle": () => { connected = !connected; return { connected, state: connected ? "connected" : "off" }; },
+    "desktop.state": () => ({ proxy: false, tun: false }),
+    "desktop.toggle-proxy": () => ({ proxy: true, tun: false }),
+    "desktop.toggle-tun": () => ({ proxy: false, tun: true }),
+    "profile.pick-file": () => ({ name: "本地.yaml", yaml: "mode: rule\nrules:\n - MATCH,DIRECT" }),
+  };
+  return { handlers, commands };
+}
+test("Android dashboard, real host actions and tabs stay reactive", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "android", width: 393, height: 850, safeArea: {top:24,bottom:24,left:0,right:0}, host: { handlers: mock.handlers } });
+  await app.waitFor("text:核心就绪");
+  await app.press("label:连接 VPN");
+  await app.waitFor("label:断开 VPN");
+  await app.press("text:全局");
+  expect(mock.commands.some(c => c.command === "mode-set" && c.params.mode === "global")).toBe(true);
+  await app.press("label:代理");
+  await app.waitFor("text:测试节点");
+  await app.press("text:测试节点");
+  expect(mock.commands.some(c => c.command === "proxy-select" && c.params.name === "测试节点")).toBe(true);
+  await app.press("label:配置");
+  await app.waitFor("text:测试配置");
+  await app.press("label:添加配置");
+  await app.press("text:文件");
+  await app.waitFor("text:本地");
+  expect(mock.commands.some(c => c.command === "profile-create" && c.params.name === "本地")).toBe(true);
+  await app.press("label:工具");
+  await app.press("text:请求");
+  await app.waitFor("text:fixture.invalid");
+});
+test("Desktop rail and real controller connection list", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "linux", width: 1120, height: 720, host: { handlers: mock.handlers } });
+  await app.waitFor("text:运行中");
+  await app.press("text:系统代理");
+  await app.press("label:活动连接");
+  await app.waitFor("text:fixture.invalid");
+  await app.press("label:代理");
+  await app.waitFor("text:测试节点");
+});
+test("compact Android viewport retains controls in dark mode", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "android", width: 360, height: 700,
+    safeArea: {top:24,bottom:24,left:0,right:0}, colorScheme: "dark", host: { handlers: mock.handlers } });
+  await app.waitFor("text:核心就绪");
+  const nav = app.layout("id:main-navigation")!;
+  expect(nav.y + nav.height <= 676).toBe(true);
+  expect(nav.height >= 54).toBe(true);
+  await app.press("label:代理");
+  await app.waitFor("text:测试节点");
+  const grid = app.layout("id:proxy-nodes")!;
+  expect(grid.height > 240).toBe(true);
+  await app.press("label:切换节点布局");
+  await app.press("text:测试节点");
+  expect(mock.commands.some(c => c.command === "proxy-select")).toBe(true);
+});
+test("resizing a desktop window switches rail to bottom navigation", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "linux", width: 1120, height: 720, host: { handlers: mock.handlers } });
+  await app.waitFor("text:运行中");
+  expect(app.layout("id:main-navigation")!.width).toBe(210);
+  await app.setViewport(560,720);
+  expect(app.layout("id:main-navigation")!.width >= 320).toBe(true);
+  await app.press("label:代理");
+  await app.waitFor("text:测试节点");
+  await app.setViewport(1120,720);
+  expect(app.layout("id:main-navigation")!.width).toBe(210);
+  await app.waitFor("text:测试节点");
+});
+
+test("rules and logs keep compact search and list space at 393x850", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "android", width: 393, height: 850,
+    safeArea: {top:24,bottom:24,left:0,right:0}, host: { handlers: mock.handlers } });
+  await app.waitFor("text:核心就绪");
+  await app.press("label:工具");
+  await app.press("text:规则");
+  await app.waitFor("text:fixture-rule");
+  const search = app.layout("id:page-search")!;
+  const list = app.layout("id:rules-list")!;
+  expect(search.height <= 48).toBe(true);
+  expect(list.y - (search.y + search.height) <= 76).toBe(true);
+  expect(list.height > 420).toBe(true);
+  await app.press("label:返回");
+  await app.press("text:日志");
+  await app.waitFor("text:fixture-log");
+  expect(app.layout("id:page-search")!.height <= 48).toBe(true);
+  expect(app.layout("id:logs-list")!.height > 480).toBe(true);
+});
+test("dashboard shows routed exit, refreshes after mode change, and keeps animation navigation current", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "android", width: 393, height: 850,
+    host: { handlers: mock.handlers } });
+  await app.waitFor("text:198.51.100.7");
+  expect(app.texts()).not.toContain("127.0.0.1:7890");
+  expect(app.texts()).toContain("示例网络");
+  await app.press("text:全局");
+  await app.waitFor("text:203.0.113.4");
+  expect(app.texts()).toContain("示例代理");
+  await app.press("label:代理");
+  await app.press("label:配置");
+  await app.press("label:工具");
+  await app.waitFor("text:请求");
+  await app.press("label:仪表盘");
+  await app.waitFor("text:203.0.113.4");
+});
+
+test("reduced motion, persisted slide choice and nested back navigation", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", {platform:"android",width:393,height:850,reducedMotion:true,
+    storage:{"tab-animation":"slide"},host:{handlers:mock.handlers}});
+  await app.waitFor("text:核心就绪");
+  await app.press("label:工具");
+  await app.press("text:主题");
+  await app.waitFor("text:标签页动画");
+  expect(app.accessibility("label:仪表盘")).toBe(null);
+  await app.press("text:淡入淡出");
+  expect(app.storage()["tab-animation"]).toBe("fade");
+  await app.press("label:返回");
+  await app.waitFor("text:请求");
+  await app.press("label:代理");
+  await app.waitFor("text:测试节点");
+  expect(app.shows("id:page-dashboard")).toBe(false);
+  await app.press("label:配置");
+  await app.waitFor("text:测试配置");
+  await app.press("label:代理");
+  await app.waitFor("text:测试节点");
+  expect(app.count("id:proxy-nodes")).toBe(1);
+});
+
+test("real feedback: compact dashboard cards keep intrinsic height and content within bounds", async()=>{
+  const groups=Array.from({length:12},(_,index)=>({name:["🚀 节点选择","🎯 全球直连","💬 AI 服务","📺 油管视频"][index]??"另一个很长的策略组 "+index,
+    type:"Selector",selectable:true,now:"节点 01",all:[{name:"节点 01"}]}));
+  const profile={id:"long",name:"config-1216 一个特别长的订阅名称，用于检验小屏边界",active:true,remote:true,updatedAt:1798000000,usage:{upload:1400,download:3120,total:1048576,expire:1800000000}};
+  for(const width of [320,393]){
+    const app=await open("./native.tsx",{platform:"android",width,height:874,fontScale:1.3,safeArea:{top:24,bottom:24,left:0,right:0},reducedMotion:true,host:{handlers:{
+      "client.command":(payload:unknown)=>{
+        const call=payload as Request;
+        if(call.command==="exit-ip")return {ip:"198.51.100.1",countryCode:"US",country:"美国",organization:"超长的测试网络组织名称",route:"mihomo"};
+        return {status:{running:true,profiles:[profile]},runtime:{mode:"rule",proxies:groups}};
+      },
+      "vpn.state":()=>({connected:false,state:"off"})
+    }}});
+    await app.waitFor("text:核心就绪");
+    await app.scroll("id:dashboard-scroll",1200);
+    await app.waitFor("id:dashboard-group-count");
+    const config=app.layout("id:dashboard-profile-card")!;
+    const group=app.layout("id:dashboard-groups-card")!;
+    const name=app.layout("id:dashboard-profile-name")!;
+    const usage=app.layout("id:dashboard-profile-usage")!;
+    const badges=app.layout("id:dashboard-group-badges")!;
+    expect(config.width<=width-20).toBe(true);
+    expect(config.height<230).toBe(true);
+    expect(group.height<180).toBe(true);
+    expect(group.y>=config.y+config.height).toBe(true);
+    expect(name.x>=config.x).toBe(true);
+    expect(name.x+name.width<=config.x+config.width).toBe(true);
+    expect(usage.y+usage.height<=config.y+config.height).toBe(true);
+    expect(badges.x+badges.width<=group.x+group.width).toBe(true);
+    expect(badges.y+badges.height<=group.y+group.height).toBe(true);
+    await app.press("label:配置");
+    await app.waitFor("id:profile-card-long");
+    const row=app.layout("id:profile-card-long")!;
+    const menu=app.layout("label:"+profile.name+" 更多")!;
+    expect(row.x>=0&&row.x+row.width<=width).toBe(true);
+    expect(menu.x>=row.x&&menu.x+menu.width<=row.x+row.width).toBe(true);
+  }
+});

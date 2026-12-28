@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
 systemctl --user daemon-reload
+if systemctl --user is-active --quiet relay.service; then
+    exec systemctl --user reload relay.service
+fi
 exec systemctl --user start relay.service

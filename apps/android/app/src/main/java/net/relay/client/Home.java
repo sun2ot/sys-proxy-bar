@@ -1,186 +1,329 @@
 package net.relay.client;
 
 import android.app.StatusBarManager;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.database.Cursor;
 import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.Gravity;
+import android.provider.OpenableColumns;
 import android.view.View;
-import android.widget.ImageView;
+import android.view.Window;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.widget.Toast;
+import com.longbridge.nsh.NshHostReply;
+import com.longbridge.nsh.NshView;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import org.json.JSONObject;
+import org.json.JSONTokener;
 
-public final class Home extends VpnActivity {
-  private TextView state;
-  private TextView stateDetail;
-  private TextView endpoint;
-  private TextView connectLabel;
-  private TextView error;
-  private TextView statusPill;
-  private ProgressBar busy;
-
-  private LinearLayout actionCard(
-      String title, String detail, int icon, View.OnClickListener click) {
-    LinearLayout card = new LinearLayout(this);
-    card.setOrientation(LinearLayout.HORIZONTAL);
-    card.setGravity(Gravity.CENTER_VERTICAL);
-    card.setPadding(dp(18), dp(17), dp(16), dp(17));
-    card.setBackground(touch(SURFACE, 18));
-    card.setElevation(dp(1));
-    card.setOnClickListener(click);
-
-    ImageView mark = new ImageView(this);
-    mark.setImageResource(icon);
-    mark.setColorFilter(ACCENT);
-    LinearLayout.LayoutParams markParams = new LinearLayout.LayoutParams(dp(44), dp(44));
-    markParams.setMarginEnd(dp(14));
-    card.addView(mark, markParams);
-
-    LinearLayout labels = new LinearLayout(this);
-    labels.setOrientation(LinearLayout.VERTICAL);
-    card.addView(
-        labels, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-    labels.addView(text(title, 16, INK, Typeface.BOLD));
-    TextView description = text(detail, 13, MUTED, Typeface.NORMAL);
-    description.setPadding(0, dp(3), 0, 0);
-    labels.addView(description);
-
-    TextView arrow = text("›", 28, Color.rgb(126, 149, 136), Typeface.NORMAL);
-    arrow.setGravity(Gravity.CENTER);
-    card.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(44)));
-    return card;
-  }
+public final class Home extends RelayActivity {
+  private static final int PICK_CONFIG = 12;
+  private static final int EXPORT_LOGS = 14;
+  private static final int YAML_LIMIT = 4_194_304;
+  private NshView nsh;
+  private AppRoutingBridge appRouting;
+  private NshHostReply picker;
+  private NshHostReply logExporter;
+  private byte[] logExportData;
+  private boolean consentPending;
 
   @Override
   public void onCreate(Bundle bundle) {
     super.onCreate(bundle);
-    ScrollView scroll = new ScrollView(this);
-    scroll.setFillViewport(true);
-    insetPage(scroll);
-    LinearLayout content = new LinearLayout(this);
-    content.setOrientation(LinearLayout.VERTICAL);
-    content.setPadding(dp(GUTTER), dp(24), dp(GUTTER), dp(32));
-    scroll.addView(content);
-    setContentView(scroll);
+    configureEdgeToEdge();
+    nsh = new NshView(this);
+    if (Build.VERSION.SDK_INT >= 35) {
+      // A category hint applies only while rendering; no fixed display mode.
+      nsh.setRequestedFrameRate(android.view.View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+    }
+    nsh.setErrorListener(error -> Toast.makeText(this, "界面运行失败，请重启 Relay", Toast.LENGTH_LONG).show());
+    nsh.handle("client.command", this::command);
+    nsh.handle("app.chrome", this::updateChrome);
+    nsh.handle("vpn.state", (data, reply) -> reply.resolve(vpnState()));
+    nsh.handle("vpn.toggle", (data, reply) -> {
+      if (!consentPending && Tunnel.state() == Tunnel.State.OFF) {
+        consentPending = VpnActivity.requestConnection(this);
+        reply.resolve(vpnState());
+        return;
+      }
+      if (Tunnel.state() == Tunnel.State.CONNECTED) {
+        Tunnel.disconnect(this);
+      }
+      reply.resolve(vpnState());
+    });
+    appRouting = new AppRoutingBridge(this, nsh);
+    nsh.handle("profile.pick-file", (data, reply) -> pickFile(reply));
+    nsh.handle("logs.export", this::exportLogs);
+    setContentView(nsh);
+    if (!nsh.loadAssetBundle("nsh")) {
+      LinearLayout page = new LinearLayout(this);
+      page.setOrientation(LinearLayout.VERTICAL);
+      insetPage(page);
+      page.addView(text("界面资源加载失败", 18, ERROR, android.graphics.Typeface.BOLD));
+      page.addView(action("重新加载", true, view -> recreate()));
+      setContentView(page);
+    }
+  }
 
-    LinearLayout brand = new LinearLayout(this);
-    brand.setGravity(Gravity.CENTER_VERTICAL);
-    content.addView(
-        brand, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
-    ImageView logo = new ImageView(this);
-    logo.setImageResource(R.drawable.ic_mark);
-    brand.addView(logo, new LinearLayout.LayoutParams(dp(42), dp(42)));
-    TextView name = text("Relay", 26, INK, Typeface.BOLD);
-    name.setLetterSpacing(-0.04f);
-    LinearLayout.LayoutParams nameParams =
-        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-    nameParams.setMarginStart(dp(10));
-    brand.addView(name, nameParams);
-    statusPill = text("启动中", 12, Color.rgb(28, 100, 69), Typeface.BOLD);
-    statusPill.setGravity(Gravity.CENTER);
-    statusPill.setPadding(dp(11), dp(6), dp(11), dp(6));
-    statusPill.setBackground(shape(Color.rgb(221, 244, 231), 18));
-    brand.addView(statusPill);
+  @SuppressWarnings("deprecation")
+  private void configureEdgeToEdge() {
+    Window window = getWindow();
+    View decor = window.getDecorView();
+    // Android 15+ / target 35 already enforces edge-to-edge. For earlier
+    // devices this embedded NSH surface needs its host window to opt in.
+    if (Build.VERSION.SDK_INT >= 30 && Build.VERSION.SDK_INT < 35) {
+      window.setDecorFitsSystemWindows(false);
+      WindowManager.LayoutParams attributes = window.getAttributes();
+      attributes.layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+      window.setAttributes(attributes);
+    }
+    if (Build.VERSION.SDK_INT < 30) {
+      decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+          | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+    if (Build.VERSION.SDK_INT < 35) {
+      window.setStatusBarColor(Color.TRANSPARENT);
+      window.setNavigationBarColor(Color.TRANSPARENT);
+      window.setNavigationBarDividerColor(Color.TRANSPARENT);
+    }
+    window.setStatusBarContrastEnforced(false);
+    window.setNavigationBarContrastEnforced(false);
+    boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+        == Configuration.UI_MODE_NIGHT_YES;
+    applyChrome(dark, dark ? Color.BLACK : Color.WHITE);
+  }
 
-    LinearLayout hero = new LinearLayout(this);
-    hero.setOrientation(LinearLayout.VERTICAL);
-    hero.setPadding(dp(22), dp(22), dp(22), dp(20));
-    GradientDrawable heroShape =
-        new GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            new int[] {Color.rgb(17, 52, 39), Color.rgb(28, 91, 63)});
-    heroShape.setCornerRadius(dp(24));
-    hero.setBackground(heroShape);
-    hero.setElevation(dp(3));
-    LinearLayout.LayoutParams heroParams =
-        new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(252));
-    heroParams.topMargin = dp(26);
-    content.addView(hero, heroParams);
+  private void updateChrome(Object data, NshHostReply reply) {
+    if (!(data instanceof Map)) {
+      reply.reject("Invalid system chrome");
+      return;
+    }
+    Map<?, ?> values = (Map<?, ?>) data;
+    Object dark = values.get("dark"), background = values.get("background");
+    if (!(dark instanceof Boolean) || !(background instanceof String)
+        || !((String) background).matches("#[0-9a-fA-F]{6}")) {
+      reply.reject("Invalid system chrome");
+      return;
+    }
+    int color = Color.parseColor((String) background);
+    runOnUiThread(() -> {
+      applyChrome((Boolean) dark, color);
+      reply.resolve(true);
+    });
+  }
 
-    TextView eyebrow = text("设备连接", 12, 0xffb9ebcf, Typeface.BOLD);
-    eyebrow.setLetterSpacing(0.14f);
-    hero.addView(eyebrow);
-    state = text("正在准备代理核心", 30, Color.WHITE, Typeface.BOLD);
-    state.setLetterSpacing(-0.03f);
-    state.setPadding(0, dp(10), 0, dp(2));
-    hero.addView(state);
-    stateDetail = text("本机 Mihomo · 自动选择端口", 14, Color.rgb(205, 231, 218), Typeface.NORMAL);
-    hero.addView(stateDetail);
+  @SuppressWarnings("deprecation")
+  private void applyChrome(boolean dark, int background) {
+    Window window = getWindow();
+    // Android 15 derives navigation icon appearance from the window's own
+    // background, not just the pixels painted by the embedded NSH app.
+    window.setBackgroundDrawable(new ColorDrawable(background));
+    if (Build.VERSION.SDK_INT >= 30) {
+      WindowInsetsController controller = window.getInsetsController();
+      if (controller != null) {
+        int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        controller.setSystemBarsAppearance(dark ? 0 : light, light);
+      }
+      return;
+    }
+    View decor = window.getDecorView();
+    int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+    decor.setSystemUiVisibility((decor.getSystemUiVisibility() & ~light) | (dark ? 0 : light));
+  }
 
-    LinearLayout divider = new LinearLayout(this);
-    divider.setBackgroundColor(Color.argb(35, 255, 255, 255));
-    LinearLayout.LayoutParams dividerParams =
-        new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
-    dividerParams.topMargin = dp(18);
-    hero.addView(divider, dividerParams);
+  private void command(Object data, NshHostReply reply) {
+    if (!(data instanceof Map)) {
+      reply.reject("无效的客户端请求");
+      return;
+    }
+    JSONObject request = new JSONObject((Map<?, ?>) data);
+    Client.worker.execute(() -> {
+      try {
+        String operation = request.getString("command");
+        if ("network-save".equals(operation) && Tunnel.state() != Tunnel.State.OFF) {
+          reply.reject("请断开 VPN 后修改网络设置");
+          return;
+        }
+        if ("set-tun".equals(operation)
+            || ("stop".equals(operation) && Tunnel.state() != Tunnel.State.OFF)) {
+          reply.reject("请先在 Android 上断开 VPN");
+          return;
+        }
+        String response = Client.callNative(this, request.toString());
+        if ("profile-activate".equals(operation)||"profile-delete".equals(operation)||"profile-tool-save".equals(operation)) {
+          Tunnel.refreshProxyPort();
+        }
+        reply.resolve(new JSONTokener(response).nextValue());
+      } catch (Exception error) {
+        reply.reject(error.getMessage());
+      }
+    });
+  }
 
-    LinearLayout endpointRow = new LinearLayout(this);
-    endpointRow.setGravity(Gravity.CENTER_VERTICAL);
-    endpointRow.setPadding(0, dp(13), 0, dp(12));
-    hero.addView(endpointRow);
-    TextView endpointLabel = text("本机代理", 13, Color.rgb(173, 211, 192), Typeface.NORMAL);
-    endpointRow.addView(
-        endpointLabel,
-        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-    endpoint = text("等待启动", 14, Color.WHITE, Typeface.BOLD);
-    endpoint.setGravity(Gravity.END);
-    endpointRow.addView(endpoint);
+  private Map<String, Object> vpnState() {
+    Tunnel.State state = Tunnel.state();
+    Map<String, Object> value = new HashMap<>();
+    value.put("connected", state == Tunnel.State.CONNECTED);
+    value.put("state", consentPending ? "connecting" : state.name().toLowerCase(Locale.ROOT));
+    String error = Client.takeError();
+    if (error != null && !error.isEmpty()) value.put("error", error);
+    return value;
+  }
 
-    LinearLayout connectButton = new LinearLayout(this);
-    connectButton.setGravity(Gravity.CENTER);
-    connectButton.setBackground(touch(MINT, 14));
-    connectButton.setOnClickListener(view -> toggleVpn());
-    hero.addView(
-        connectButton,
-        new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-    connectLabel = text("连接 VPN", 16, Color.rgb(16, 74, 49), Typeface.BOLD);
-    connectButton.addView(connectLabel);
-    busy = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
-    busy.setVisibility(View.GONE);
-    LinearLayout.LayoutParams busyParams = new LinearLayout.LayoutParams(dp(20), dp(20));
-    busyParams.setMarginStart(dp(8));
-    connectButton.addView(busy, busyParams);
+  private void pickFile(NshHostReply reply) {
+    if (picker != null) {
+      reply.reject("文件选择器已打开");
+      return;
+    }
+    picker = reply;
+    try {
+      startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+          .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_CONFIG);
+    } catch (ActivityNotFoundException error) {
+      picker = null;
+      reply.reject("系统文件选择器不可用");
+    }
+  }
 
-    error = text("", 13, Color.rgb(134, 45, 53), Typeface.NORMAL);
-    error.setPadding(dp(16), dp(12), dp(16), dp(12));
-    error.setBackground(shape(Color.rgb(255, 236, 237), 14));
-    error.setVisibility(View.GONE);
-    LinearLayout.LayoutParams errorParams =
-        new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    errorParams.topMargin = dp(14);
-    content.addView(error, errorParams);
+  private void exportLogs(Object data, NshHostReply reply) {
+    if (logExporter != null) {
+      reply.reject("文件选择器已打开");
+      return;
+    }
+    Object text = data instanceof Map ? ((Map<?, ?>) data).get("text") : null;
+    if (!(text instanceof String)) {
+      reply.reject("日志内容无效");
+      return;
+    }
+    byte[] bytes = ((String) text).getBytes(StandardCharsets.UTF_8);
+    if (bytes.length > 2 * 1024 * 1024) {
+      reply.reject("日志文件超过 2 MiB");
+      return;
+    }
+    logExporter = reply;
+    logExportData = bytes;
+    try {
+      startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+          .setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE)
+          .putExtra(Intent.EXTRA_TITLE, "relay-logs.txt"), EXPORT_LOGS);
+    } catch (ActivityNotFoundException error) {
+      logExporter = null;
+      logExportData = null;
+      reply.reject("系统文件选择器不可用");
+    }
+  }
 
-    TextView manageTitle = text("管理", 14, MUTED, Typeface.BOLD);
-    LinearLayout.LayoutParams manageParams =
-        new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44));
-    manageParams.topMargin = dp(13);
-    content.addView(manageTitle, manageParams);
+  private void finishLogExport(int result, Intent data) {
+    NshHostReply reply = logExporter;
+    byte[] bytes = logExportData;
+    logExporter = null;
+    logExportData = null;
+    if (reply == null) return;
+    Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+    if (uri == null) {
+      reply.resolve(false);
+      return;
+    }
+    if (!"content".equals(uri.getScheme())) {
+      reply.reject("文件位置无效");
+      return;
+    }
+    Client.worker.execute(() -> {
+      try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+        if (output == null) throw new IOException("无法写入日志文件");
+        output.write(bytes);
+        output.flush();
+      } catch (Exception error) {
+        reply.reject(error.getMessage());
+        return;
+      }
+      reply.resolve(true);
+    });
+  }
 
-    LinearLayout panelCard =
-        actionCard("打开 zashboard", "节点、规则、连接与实时流量", R.drawable.ic_dashboard, view -> open(1));
-    content.addView(panelCard, cardParams(0));
-    LinearLayout settingsCard =
-        actionCard("订阅与配置", "导入链接或编辑 Mihomo YAML", R.drawable.ic_settings, view -> open(0));
-    content.addView(settingsCard, cardParams(10));
-    content.addView(
-        actionCard("分应用代理", "选择哪些应用走 VPN", R.drawable.ic_settings,
-            view -> startActivity(new Intent(this, AppRoutingActivity.class))),
-        cardParams(10));
-    TextView footer =
-        text("Mihomo 与 zashboard 在本机运行", 12, Color.rgb(117, 133, 125), Typeface.NORMAL);
-    footer.setGravity(Gravity.CENTER);
-    footer.setPadding(0, dp(26), 0, 0);
-    content.addView(footer);
+  private Map<String, Object> readConfig(Uri uri) throws IOException {
+    String name = "本地配置.yaml";
+    try (Cursor cursor = getContentResolver().query(
+        uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) name = cursor.getString(0);
+    }
+    try (InputStream input = getContentResolver().openInputStream(uri);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+      if (input == null) throw new IOException("无法读取配置文件");
+      byte[] block = new byte[32768];
+      for (int count; (count = input.read(block)) != -1;) {
+        if (bytes.size() + count > YAML_LIMIT) throw new IOException("配置文件超过 4 MiB");
+        bytes.write(block, 0, count);
+      }
+      Map<String, Object> file = new HashMap<>();
+      file.put("name", name);
+      file.put("yaml", StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString());
+      return file;
+    }
+  }
+
+  @Override
+  protected void onActivityResult(int request, int result, Intent data) {
+    super.onActivityResult(request, result, data);
+    if (request == VpnActivity.VPN_PERMISSION) {
+      consentPending = false;
+      if (result == RESULT_OK) {
+        Tunnel.connect(this);
+        return;
+      }
+      Client.lastError = "VPN 授权已取消";
+      return;
+    }
+    if (request == EXPORT_LOGS) {
+      finishLogExport(result, data);
+      return;
+    }
+    if (request != PICK_CONFIG || picker == null) return;
+    NshHostReply reply = picker;
+    picker = null;
+    Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+    if (uri == null) {
+      reply.resolve(null);
+      return;
+    }
+    if (!"content".equals(uri.getScheme())) {
+      reply.reject("文件位置无效");
+      return;
+    }
+    Client.worker.execute(() -> {
+      try {
+        reply.resolve(readConfig(uri));
+      } catch (Exception error) {
+        reply.reject(error.getMessage());
+      }
+    });
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+    super.onRequestPermissionsResult(request, permissions, results);
+    if (appRouting != null) appRouting.onPermissionResult(request);
   }
 
   @Override
@@ -195,54 +338,17 @@ public final class Home extends VpnActivity {
         Icon.createWithResource(this, R.drawable.ic_stat_relay), getMainExecutor(), result -> {});
   }
 
-  private LinearLayout.LayoutParams cardParams(int topMargin) {
-    LinearLayout.LayoutParams params =
-        new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    params.topMargin = dp(topMargin);
-    return params;
-  }
-
-  private void open(int operation) {
-    Client.worker.execute(
-        () -> {
-          try {
-            String url = Client.call(this, operation, -1);
-            runOnUiThread(
-                () -> {
-                  Intent screen = new Intent(this, WebScreen.class);
-                  screen.putExtra(WebScreen.EXTRA_URL, url);
-                  screen.putExtra(WebScreen.EXTRA_SETTINGS, operation == 0);
-                  startActivity(screen);
-                });
-          } catch (Exception exception) {
-            Client.lastError = exception.getMessage();
-            runOnUiThread(
-                () -> {
-                  error.setText(exception.getMessage());
-                  error.setVisibility(View.VISIBLE);
-                });
-          }
-        });
+  @Override
+  public void onBackPressed() {
+    if (nsh == null || !nsh.handleBack()) super.onBackPressed();
   }
 
   @Override
-  protected void render(String message) {
-    boolean connected = message.startsWith("VPN 已连接");
-    boolean running = message.contains("127.0.0.1:");
-    state.setText(connected ? "VPN 已连接" : running ? "代理核心已就绪" : "代理核心已停止");
-    stateDetail.setText(
-        connected ? "按分应用代理设置接管流量" : running ? "连接 VPN 后接管设备网络" : "请在设置中检查配置");
-    statusPill.setText(connected ? "已保护" : running ? "运行中" : "需检查");
-    statusPill.setTextColor(running ? Color.rgb(28, 100, 69) : Color.rgb(132, 66, 35));
-    statusPill.setBackground(
-        shape(running ? Color.rgb(221, 244, 231) : Color.rgb(255, 232, 219), 18));
-    int endpointStart = message.indexOf("127.0.0.1");
-    endpoint.setText(endpointStart < 0 ? "等待启动" : message.substring(endpointStart));
-    connectLabel.setText(connected ? "断开 VPN" : "连接 VPN");
-    String issue = Client.takeError();
-    error.setText(issue == null ? "" : issue);
-    error.setVisibility(issue == null || issue.isEmpty() ? View.GONE : View.VISIBLE);
-    busy.setVisibility(View.GONE);
+  protected void onDestroy() {
+    if (picker != null) picker.reject("界面已关闭");
+    if (logExporter != null) logExporter.reject("界面已关闭");
+    if (appRouting != null) appRouting.close();
+    if (nsh != null) nsh.destroy();
+    super.onDestroy();
   }
 }

@@ -21,15 +21,17 @@ try {
     & "$tools/aapt2.exe" link -I $android --manifest "$source/AndroidManifest.xml" -A "$components/assets" --java $generated @extra -o "$stage/resources.apk" $compiled
     $sources = (Get-ChildItem "$source/java" -Recurse -Filter '*.java').FullName
     $sources += (Get-ChildItem $generated -Recurse -Filter '*.java').FullName
-    & "$java/javac.exe" -encoding UTF-8 --release 8 -classpath $android -d $classes @sources
+    & "$java/javac.exe" -encoding UTF-8 --release 8 -classpath "$android;$components/nsh/classes.jar" -d $classes @sources
     & "$java/jar.exe" cf "$stage/classes.jar" -C $classes .
     $dexMode = if ($Release) { '--release' } else { '--debug' }
-    & "$tools/d8.bat" $dexMode --min-api 29 --lib $android --output $dex "$stage/classes.jar"
+    & "$tools/d8.bat" $dexMode --min-api 29 --lib $android --output $dex "$stage/classes.jar" "$components/nsh/classes.jar"
     $zip = [IO.Compression.ZipFile]::Open("$stage/resources.apk",[IO.Compression.ZipArchiveMode]::Update)
     try {
-        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$dex/classes.dex",'classes.dex') | Out-Null
+        foreach ($file in (Get-ChildItem $dex -Filter 'classes*.dex')) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$file.FullName,$file.Name) | Out-Null
+        }
         foreach ($abi in 'arm64-v8a','x86_64') {
-            foreach ($name in 'libmihomo.so','librelay_android.so') {
+            foreach ($name in 'libmihomo.so','librelay_android.so','libnsh.so') {
                 [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$components/jniLibs/$abi/$name","lib/$abi/$name") | Out-Null
             }
         }

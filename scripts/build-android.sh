@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Native Shell UI plus the existing Rust JNI, Android VPN service, and Mihomo.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+: "${ANDROID_HOME:?Set ANDROID_HOME}"
+: "${JAVA_HOME:?Set JAVA_HOME}"
+sdk="$ANDROID_HOME"
+ndk="$sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+tools="$sdk/build-tools/35.0.0"
+android="$sdk/platforms/android-35/android.jar"
+cache="$root/build/downloads"
+components="$root/build/components/android"
+source="$root/apps/android/app/src/main"
+version=v1.19.34
+revision=0455d0d28c4526937380505153e65a843d8612e8
+nsh_version=v0.11.1
+read -ra abis <<< "${RELAY_ANDROID_ABIS:-arm64-v8a x86_64}"
+app_package="${RELAY_ANDROID_PACKAGE:-net.relay.client}"
+case "$app_package" in
+    net.relay.client|net.relay.client.beta) ;;
+    *) echo "Unsupported application package: $app_package" >&2; exit 1 ;;
+esac
+debug=true
+if [[ "${1:-}" == --release ]]; then debug=false; fi
+[[ -x "$ndk/clang" && -f "$android" && -x "$tools/aapt2" ]]
+[[ "$(nsh --version)" == "nsh ${nsh_version#v} "* ]]
+mkdir -p "$cache" "$components/assets" "$components/nsh"
+
+get_asset() {
+    local name=$1 digest=$2 url=$3
+    if ! echo "$digest  $cache/$name" | sha256sum -c --status; then
+        curl -fL --retry 2 "$url" -o "$cache/$name.tmp"
+        echo "$digest  $cache/$name.tmp" | sha256sum -c
+        mv "$cache/$name.tmp" "$cache/$name"
+    fi
+}
+get_asset "mihomo-$revision.zip" 186e8fe5efccedeb01a0545fc27eff152ec196d70a9ecc030d5d06f105d3cab9 "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
+get_asset "nsh-embed-android-$nsh_version.zip" 9102f125ad1effbe613f8ba07bb566d066819c179c7f1775907211337ca4e2c8 "https://github.com/longbridge/nsh/releases/download/$nsh_version/nsh-embed-android.zip"
+
+rm -f "$components/assets/dashboard.zip" "$components/assets/zashboard-LICENSE.txt"
+cp LICENSE notices/nsh-LICENSE-APACHE.txt notices/circle-flags-LICENSE.txt notices/material-color-utilities-LICENSE.txt "$components/assets/"
+unzip -p "$cache/nsh-embed-android-$nsh_version.zip" nsh-embed-android/nsh.aar > "$components/nsh/nsh.aar"
+unzip -p "$components/nsh/nsh.aar" classes.jar > "$components/nsh/classes.jar"
+rm -rf "$components/assets/nsh"
+nsh build ui --release --out "$components/assets/nsh"
+unzip -qo "$cache/mihomo-$revision.zip" -d "$cache"
+for abi in "${abis[@]}"; do
+    case "$abi" in
+        arm64-v8a) triple=aarch64-linux-android; arch=arm64 ;;
+        x86_64) triple=x86_64-linux-android; arch=amd64 ;;
+        *) echo "Unsupported ABI: $abi" >&2; exit 1 ;;
+    esac
+    mkdir -p "$components/jniLibs/$abi"
+    clang="$ndk/${triple}29-clang"
+    (
+        cd "$cache/mihomo-$revision"
+        GOOS=android GOARCH="$arch" GOTOOLCHAIN=go1.26.0 CGO_ENABLED=1 CC="$clang" \
+            go build -buildvcs=false -tags cmfa,with_gvisor -trimpath \
+              -ldflags "-s -w -linkmode external -extldflags=-Wl,-z,max-page-size=16384 -X github.com/metacubex/mihomo/constant.Version=$version" \
+              -o "$components/jniLibs/$abi/libmihomo.so" .
+    )
+    suffix=${triple//-/_}
+    env "CC_$suffix=$clang" "AR_$suffix=$ndk/llvm-ar" \
+        "CARGO_TARGET_${suffix^^}_LINKER=$clang" \
+        "CARGO_TARGET_${suffix^^}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
+        cargo build --locked --release -p relay-android --target "$triple"
+    cp "target/$triple/release/librelay_android.so" "$components/jniLibs/$abi/"
+    unzip -p "$components/nsh/nsh.aar" "jni/$abi/libnsh.so" > "$components/jniLibs/$abi/libnsh.so"
+done
+
+output="$root/build/android"
+artifact=Relay
+if [[ "$app_package" == net.relay.client.beta ]]; then artifact=Relay-beta; fi
+if ! "$debug"; then output="$root/build/android-signing"; fi
+mkdir -p "$output"
+stage=$(mktemp -d "$output/package-XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/classes" "$stage/dex" "$stage/generated"
+"$tools/aapt2" compile --dir "$source/res" -o "$stage/compiled-resources.zip"
+extra=()
+if "$debug"; then extra+=(--debug-mode); fi
+manifest="$source/AndroidManifest.xml"
+if [[ "$app_package" == net.relay.client.beta ]]; then
+    # Keep Kotlin/Java resource and JNI namespaces while installing in parallel.
+    python3 - "$manifest" "$stage/AndroidManifest.xml" "$app_package" <<'PYMANIFEST'
+import sys, xml.etree.ElementTree as ET
+source, output, package = sys.argv[1:]
+ns = 'http://schemas.android.com/apk/res/android'
+ET.register_namespace('android', ns)
+a = lambda name: '{' + ns + '}' + name
+tree = ET.parse(source)
+root = tree.getroot()
+original = root.attrib['package']
+root.set('package', package)
+for element in root:
+    if element.tag in ('permission', 'uses-permission'):
+        name = element.get(a('name'), '')
+        if name.startswith(original + '.'):
+            element.set(a('name'), package + name[len(original):])
+application = root.find('application')
+application.set(a('label'), 'Relay Beta')
+for element in application:
+    if element.tag in ('activity', 'activity-alias', 'service', 'receiver', 'provider'):
+        for attribute in ('name', 'targetActivity'):
+            name = element.get(a(attribute), '')
+            if name.startswith('.'):
+                element.set(a(attribute), original + name)
+tree.write(output, encoding='utf-8', xml_declaration=True)
+PYMANIFEST
+    manifest="$stage/AndroidManifest.xml"
+    extra+=(--custom-package net.relay.client)
+fi
+"$tools/aapt2" link -I "$android" --manifest "$manifest" \
+    -A "$components/assets" --java "$stage/generated" "${extra[@]}" \
+    -o "$stage/resources.apk" "$stage/compiled-resources.zip"
+mapfile -d '' sources < <(find "$source/java" "$stage/generated" -name '*.java' -print0)
+"$JAVA_HOME/bin/javac" -encoding UTF-8 --release 8 -classpath "$android:$components/nsh/classes.jar" \
+    -d "$stage/classes" "${sources[@]}"
+"$JAVA_HOME/bin/jar" cf "$stage/classes.jar" -C "$stage/classes" .
+dex_mode=--debug
+if ! "$debug"; then dex_mode=--release; fi
+"$tools/d8" "$dex_mode" --min-api 29 --lib "$android" --output "$stage/dex" \
+    "$stage/classes.jar" "$components/nsh/classes.jar"
+python3 - "$stage" "$components" "${abis[@]}" <<'PY'
+import pathlib, sys, zipfile
+stage, components = map(pathlib.Path, sys.argv[1:3])
+with zipfile.ZipFile(stage / 'resources.apk', 'a', compression=zipfile.ZIP_DEFLATED) as apk:
+    for dex in sorted((stage / 'dex').glob('classes*.dex')):
+        apk.write(dex, dex.name)
+    for abi in sys.argv[3:]:
+        for name in ('libmihomo.so', 'librelay_android.so', 'libnsh.so'):
+            apk.write(components / 'jniLibs' / abi / name, f'lib/{abi}/{name}')
+PY
+"$tools/zipalign" -f -P 16 4 "$stage/resources.apk" "$stage/aligned.apk"
+if ! "$debug"; then
+    cp "$stage/aligned.apk" "$output/$artifact-release-unsigned.apk"
+    exit
+fi
+key_name=debug.keystore
+if [[ "$app_package" == net.relay.client.beta ]]; then key_name=beta-debug.keystore; fi
+key="${RELAY_DEBUG_KEYSTORE:-$root/build/signing/$key_name}"
+if [[ ! -f "$key" ]]; then
+    if [[ "$app_package" == net.relay.client.beta && "${RELAY_CREATE_BETA_DEBUG_KEY:-0}" != 1 ]]; then
+        echo "Beta signing key missing; restore the existing key, or explicitly set RELAY_CREATE_BETA_DEBUG_KEY=1 for a new installation identity." >&2
+        exit 1
+    fi
+    mkdir -p "$(dirname "$key")"
+    "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$key" -storepass android -keypass android \
+        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
+fi
+"$tools/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey \
+    --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+    --out "$stage/signed.apk" "$stage/aligned.apk"
+"$tools/apksigner" verify "$stage/signed.apk"
+"$tools/zipalign" -c -P 16 4 "$stage/signed.apk"
+cp "$stage/signed.apk" "$output/$artifact-debug.apk"

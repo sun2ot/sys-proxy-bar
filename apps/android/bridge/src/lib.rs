@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-static CLIENT: OnceLock<(Shared, String)> = OnceLock::new();
+static CLIENT: OnceLock<Shared> = OnceLock::new();
 
 #[no_mangle]
 pub extern "system" fn Java_net_relay_client_Client_command(
@@ -25,26 +25,20 @@ pub extern "system" fn Java_net_relay_client_Client_command(
         if CLIENT.get().is_none() {
             let dir: String = env.get_string(&dir)?.into();
             let bin: String = env.get_string(&binary)?.into();
-            let mut engine = Engine::open(PathBuf::from(dir), PathBuf::from(bin))?;
+            // The snapshot prepares an isolated controller without activating VPN.
             // A cold VPN connect starts Mihomo with the tunnel FD in set_tun below.
-            let startup = (operation != 2).then(|| engine.start()).unwrap_or(Ok(()));
+            let engine = Engine::open(PathBuf::from(dir), PathBuf::from(bin))?;
             let shared = Arc::new(Mutex::new(engine));
-            let url = relay_core::serve(shared.clone())?;
             CLIENT
-                .set((shared, url))
+                .set(shared)
                 .map_err(|_| anyhow::anyhow!("客户端重复初始化"))?;
-            if operation != 0 && operation != 1 {
-                startup?;
-            }
         }
-        let (shared, settings) = CLIENT.get().unwrap();
+        let shared = CLIENT.get().unwrap();
         let mut engine = shared
             .lock()
             .map_err(|_| anyhow::anyhow!("运行状态不可用"))?;
         match operation {
-            0 => Ok(settings.clone()),
-            1 if engine.configured() && engine.running() => Ok(engine.panel()),
-            1 => Ok(settings.clone()),
+            0 => Ok(String::new()),
             2 => {
                 anyhow::ensure!(fd >= 0, "VPN 文件描述符无效");
                 engine.set_tun(true, Some(fd))?;
@@ -65,6 +59,33 @@ pub extern "system" fn Java_net_relay_client_Client_command(
         Ok(s) => s.into_raw(),
         Err(e) => {
             let _ = env.throw_new("java/lang/IllegalStateException", format!("{e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_net_relay_client_Client_nativeCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    request: JString,
+) -> jstring {
+    let result = (|| -> Result<String> {
+        let request: String = env.get_string(&request)?.into();
+        let request: serde_json::Value = serde_json::from_str(&request)?;
+        let command = request["command"].as_str().context("缺少操作名称")?;
+        let shared = CLIENT.get().context("客户端未初始化")?;
+        let mut engine = shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("运行状态不可用"))?;
+        let response = engine.native_command(command, request["params"].clone())?;
+        Ok(serde_json::to_string(&response)?)
+    })()
+    .and_then(|text| env.new_string(text).context("无法返回客户端状态"));
+    match result {
+        Ok(value) => value.into_raw(),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", format!("{error:#}"));
             std::ptr::null_mut()
         }
     }

@@ -13,12 +13,29 @@ function Get-Asset($repo, $tag, $name, $digest, $url = "https://github.com/$repo
     Move-Item -LiteralPath $temp -Destination $file -Force
     return $file
 }
-$dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
 $tag = 'v1.19.34'
 if ($Platform -eq 'android') {
     $assets = New-Item -ItemType Directory -Force "$out/assets"
-    Copy-Item "$root/LICENSE","$root/notices/zashboard-LICENSE.txt" -Destination $assets -Force
-    Copy-Item -LiteralPath $dashboard -Destination "$assets/dashboard.zip" -Force
+    Remove-Item "$assets/dashboard.zip","$assets/zashboard-LICENSE.txt" -ErrorAction SilentlyContinue
+    Copy-Item "$root/LICENSE","$root/notices/nsh-LICENSE-APACHE.txt","$root/notices/circle-flags-LICENSE.txt","$root/notices/material-color-utilities-LICENSE.txt" -Destination $assets -Force
+    $nshVersion = 'v0.11.1'
+    if ((& nsh --version) -notmatch '^nsh 0\.11\.1 ') { throw 'Install Native Shell CLI 0.11.1' }
+    $nshArchive = Get-Asset 'longbridge/nsh' $nshVersion "nsh-embed-android-$nshVersion.zip" '9102f125ad1effbe613f8ba07bb566d066819c179c7f1775907211337ca4e2c8' "https://github.com/longbridge/nsh/releases/download/$nshVersion/nsh-embed-android.zip"
+    $nshDir = New-Item -ItemType Directory -Force "$out/nsh"
+    $zip = [IO.Compression.ZipFile]::OpenRead($nshArchive)
+    try {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('nsh-embed-android/nsh.aar'), "$nshDir/nsh.aar", $true)
+    } finally { $zip.Dispose() }
+    $zip = [IO.Compression.ZipFile]::OpenRead("$nshDir/nsh.aar")
+    try {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('classes.jar'), "$nshDir/classes.jar", $true)
+        foreach ($abi in 'arm64-v8a','x86_64') {
+            $dir = New-Item -ItemType Directory -Force "$out/jniLibs/$abi"
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry("jni/$abi/libnsh.so"), "$dir/libnsh.so", $true)
+        }
+    } finally { $zip.Dispose() }
+    & nsh build "$root/ui" --release --out "$assets/nsh"
+    if ($LASTEXITCODE) { throw 'Native Shell bundle build failed' }
     $revision = '0455d0d28c4526937380505153e65a843d8612e8'
     $source = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-$revision.zip" '186e8fe5efccedeb01a0545fc27eff152ec196d70a9ecc030d5d06f105d3cab9' "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
     Expand-Archive -LiteralPath $source -DestinationPath $cache -Force
@@ -37,7 +54,7 @@ if ($Platform -eq 'android') {
         $go.Environment['GOTOOLCHAIN'] = 'go1.26.0'
         $go.Environment['CGO_ENABLED'] = '1'
         $go.Environment['CC'] = "`"$ndk/$triple-linux-android29-clang.cmd`""
-        foreach ($arg in 'build','-tags','cmfa,with_gvisor','-trimpath','-ldflags',"-s -w -linkmode external -extldflags=-Wl,-z,max-page-size=16384 -X github.com/metacubex/mihomo/constant.Version=$tag",'-o',"$dir/libmihomo.so",'.') {
+        foreach ($arg in 'build','-buildvcs=false','-tags','cmfa,with_gvisor','-trimpath','-ldflags',"-s -w -linkmode external -extldflags=-Wl,-z,max-page-size=16384 -X github.com/metacubex/mihomo/constant.Version=$tag",'-o',"$dir/libmihomo.so",'.') {
             $go.ArgumentList.Add($arg)
         }
         $process = [Diagnostics.Process]::Start($go)
@@ -46,6 +63,7 @@ if ($Platform -eq 'android') {
     }
     return
 }
+$dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
 $archives = @($dashboard)
 if ($Platform -eq 'linux') {
     $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" '2763f5b414527f7baf6dc57e3f82f3ab561eedf34bfd7c2f2cde1f7e592efe06'

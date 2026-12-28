@@ -16,6 +16,7 @@ pub fn mixed_port(raw: &str) -> Result<Option<u16>> {
     Ok(Some(port as u16))
 }
 
+#[cfg(test)]
 pub fn render(
     raw: &str,
     controller: u16,
@@ -23,6 +24,29 @@ pub fn render(
     secret: &str,
     tun: bool,
     fd: Option<i32>,
+    mode: Option<&str>,
+) -> Result<String> {
+    render_with_network(
+        raw,
+        controller,
+        port,
+        secret,
+        tun,
+        fd,
+        mode,
+        &crate::NetworkSettings::default(),
+    )
+}
+
+pub fn render_with_network(
+    raw: &str,
+    controller: u16,
+    port: u16,
+    secret: &str,
+    tun: bool,
+    fd: Option<i32>,
+    mode: Option<&str>,
+    network: &crate::NetworkSettings,
 ) -> Result<String> {
     let mut doc: Mapping = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
     ensure!(
@@ -42,7 +66,6 @@ pub fn render(
         "external-controller-pipe",
         "external-controller-tls",
         "external-ui-name",
-        "interface-name",
         "authentication",
         "lan-allowed-ips",
         "skip-auth-prefixes",
@@ -79,6 +102,22 @@ pub fn render(
         "external-controller-cors":{"allow-origins":[]}
     }))?)?;
     doc.extend(managed);
+    #[cfg(target_os = "android")]
+    {
+        doc.remove("external-ui");
+        doc.remove("external-ui-url");
+    }
+    // Relay owns the proxy picker; preserve explicit group selections when the
+    // Android CMFA core restarts for a mode or VPN change, without editing YAML.
+    let profile = doc
+        .entry("profile".into())
+        .or_insert_with(|| Value::Mapping(Mapping::new()))
+        .as_mapping_mut()
+        .context("profile 应为映射")?;
+    profile.insert("store-selected".into(), true.into());
+    if let Some(mode) = mode {
+        doc.insert("mode".into(), mode.into());
+    }
     let mut tunnel = doc
         .remove("tun")
         .unwrap_or_else(|| Value::Mapping(Mapping::new()));
@@ -132,6 +171,7 @@ pub fn render(
                 "https://223.5.5.5/dns-query",
             ])?);
     }
+    network.apply(&mut doc, options, fd.is_some())?;
     doc.insert("tun".into(), tunnel);
     Ok(serde_yaml::to_string(&doc)?)
 }
@@ -157,7 +197,8 @@ mod tests {
     fn tun_enables_dns_without_replacing_user_policy() {
         let raw = "rules: ['MATCH,DIRECT']\ndns:\n  enable: false\n  enhanced-mode: redir-host\n  nameserver: [223.5.5.5]\n  nameserver-policy:\n    '+.example.com': 1.1.1.1\ntun:\n  dns-hijack: []\n";
         let config: Value =
-            serde_yaml::from_str(&render(raw, 19090, 17890, "", true, None).unwrap()).unwrap();
+            serde_yaml::from_str(&render(raw, 19090, 17890, "", true, None, None).unwrap())
+                .unwrap();
         assert_eq!(config["dns"]["enable"], true);
         assert_eq!(config["dns"]["enhanced-mode"], "redir-host");
         assert_eq!(config["dns"]["nameserver"][0], "223.5.5.5");
@@ -172,13 +213,59 @@ mod tests {
     #[test]
     fn android_tun_keeps_the_inherited_descriptor() {
         let config: Value = serde_yaml::from_str(
-            &render("rules: ['MATCH,DIRECT']", 19090, 17890, "", true, Some(42)).unwrap(),
+            &render(
+                "rules: ['MATCH,DIRECT']",
+                19090,
+                17890,
+                "",
+                true,
+                Some(42),
+                None,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(config["tun"]["file-descriptor"], 42);
         assert_eq!(config["tun"]["stack"], "gvisor");
         assert_eq!(config["tun"]["mtu"], 1500);
         assert_eq!(config["dns"]["enable"], true);
+    }
+
+    #[test]
+    fn android_network_controls_change_real_managed_tun_options() {
+        let settings = crate::NetworkSettings {
+            mtu: 1800,
+            congestion_controller: "reno".into(),
+            inet4_address: "10.2.3.1/30".into(),
+            ipv6: false,
+            dns_hijacking: false,
+            ..crate::NetworkSettings::default()
+        };
+        let config: Value = serde_yaml::from_str(
+            &super::render_with_network(
+                "rules: ['MATCH,DIRECT']",
+                19090,
+                17890,
+                "",
+                true,
+                Some(42),
+                None,
+                &settings,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["tun"]["mtu"], 1800);
+        assert_eq!(config["tun"]["congestion-controller"], "reno");
+        assert_eq!(config["ipv6"], false);
+        assert_eq!(
+            config["tun"]["dns-hijack"],
+            serde_yaml::to_value(["10.2.3.2:53", "tcp://10.2.3.2:53"]).unwrap()
+        );
+        assert_eq!(
+            config["tun"]["inet6-address"].as_sequence().unwrap().len(),
+            0
+        );
     }
 
     #[test]
@@ -191,6 +278,7 @@ mod tests {
                 17890,
                 "",
                 true,
+                None,
                 None,
             )
             .unwrap(),

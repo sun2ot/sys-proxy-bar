@@ -1,363 +1,560 @@
-import { computed, effect, host, List, mount, platform, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import { Icon, TabBar, type TabBarItem } from "nsh/mobile";
+import { Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize } from "nsh";
+import { AlertDialog, Button, Input } from "nsh/base";
+import { BackHandler } from "nsh/mobile";
+import { flags } from "./flags";
+import { BloomPower, ExitGlobe } from "./dashboard-motion";
+import { ProxyPage, type ProxyGroup } from "./proxies";
+import { ProfilesPage, ProfileHeaderActions, type Profile } from "./profiles";
+import { ToolsPage, ToolSettingsPage, type ToolPage, type ToolProps } from "./tools";
+import { palette, preferences, restoreToolTheme } from "./theme";
+import { PageChrome, pagePadding } from "./chrome";
+import { recordConnections, RequestsPage, LogsPage, type Connection, type LogRecord } from "./requests";
+import { AccessPage, AccessHeaderActions, confirmAccessExit, accessDirty } from "./access";
+import { RulesPage } from "./rules";
 
-type ProxyNode = { name: string; delay?: number };
-type ProxyGroup = { name: string; now?: string; all?: ProxyNode[] };
-type Connection = {
-  id?: string;
-  metadata?: { host?: string; destinationIP?: string; type?: string };
-  rule?: string;
-};
-type Runtime = {
-  proxies?: ProxyGroup[];
-  connections?: Connection[];
-  logs?: Array<{ text?: string; type?: string }>;
-  traffic?: { up?: number; down?: number; uploadTotal?: number; downloadTotal?: number };
-  mode?: string;
-};
-type ProfileSummary = { id: string; name: string; active?: boolean; remote?: boolean; draft?: boolean };
-type Status = {
-  running?: boolean;
-  tun?: boolean;
-  port?: number;
-  controllerPort?: number;
-  profiles?: ProfileSummary[];
-  bypass?: string;
-  ports?: { controller?: number };
-};
-type ProfileDraft = { id: string; revision: string; yaml: string };
+type Traffic = { up?: number | null; down?: number | null; uploadTotal?: number | null; downloadTotal?: number | null };
+type Runtime = { proxies?: ProxyGroup[]; connections?: Connection[]; logs?: LogRecord[]; proxyError?: string|null; traffic?: Traffic; mode?: string; version?: string; uptimeSeconds?: number | null; memory?: number | null };
+type Status = { running?: boolean; tun?: boolean; port?: number; controllerPort?: number; profiles?: Profile[]; startError?: string };
+type Snapshot = { status: Status; runtime: Runtime };
+type ExitInfo = { ip: string; countryCode: string | null; country: string | null; organization: string | null; source: string; route: "mihomo" | "direct" };
+type Vpn = { connected: boolean; state?: string; error?: string };
+type Desktop = { proxy?: boolean; tun?: boolean };
+type Draft = { id: string; revision: string; name: string; yaml: string; subscription?: string };
+type Page = "dashboard" | "proxies" | "profiles" | "connections" | "logs" | "rules" | "edit" | "access" | ToolPage;
 
-const pages = ["仪表盘", "代理", "配置", "设置"];
-const current = signal(0);
-const runtime = signal<Runtime>({});
 const status = signal<Status>({});
+const runtime = signal<Runtime>({});
+const vpn = signal<Vpn>({ connected: false });
+const desktopState = signal<Desktop>({});
+const page = signal<Page>("dashboard");
+const stack = signal<Page[]>([]);
+const visited = signal<Page[]>(["dashboard"]);
+const visibleLayers = signal<Page[]>(["dashboard"]);
+const tabAnimation = signal<"fade"|"slide">("fade");
+const pageMotion = new Map<Page,{opacity:ReturnType<typeof createAnimatedValue>;offset:ReturnType<typeof createAnimatedValue>;scale:ReturnType<typeof createAnimatedValue>}>();
+const getPageMotion = (value: Page) => {
+  const existing=pageMotion.get(value);
+  if(existing)return existing;
+  const motion={opacity:createAnimatedValue(value==="dashboard"?1:0),offset:createAnimatedValue(0),scale:createAnimatedValue(1)};
+  pageMotion.set(value,motion);return motion;
+};
+let pageTurn = 0;
+const exitInfo = signal<ExitInfo | null>(null);
+const exitPhase = signal<"idle" | "checking" | "ready" | "failed">("idle");
+let probeKey = "", probeTime = 0;
+let probing = false;
 const busy = signal(false);
-const vpnConnected = signal(false);
-const message = signal("正在连接 Mihomo…");
-const connectionQuery = signal("");
-const connectionSort = signal<"recent" | "target">("recent");
-const profileDraft = signal<ProfileDraft>({ id: "", revision: "", yaml: "" });
-const profileName = signal("");
-const profileYaml = signal("mode: rule\nrules:\n  - MATCH,DIRECT\n");
-const bypassDraft = signal("");
-const bypassLoaded = signal(false);
-const controllerPort = signal("");
-const portsLoaded = signal(false);
-const syncProvider = signal("webdav");
-const syncEndpoint = signal("");
-const syncRegion = signal("");
-const syncBucket = signal("");
-const syncKey = signal("");
-const syncAccount = signal("");
-const syncSecret = signal("");
-const expandedGroups = signal<string[]>([]);
-const proxyQuery = signal("");
-const loaded = signal(false);
-
-function PageGlyph(index: number, active: boolean) {
-  const tone = active ? "bg-[#2f6d54]" : "bg-[#718096] dark:bg-[#8fa0b4]";
-  if (index === 0) return <View class="w-5 h-5 flex-row flex-wrap gap-1"><View class={`w-2 h-2 rounded-sm ${tone}`} /><View class={`w-2 h-2 rounded-sm ${tone}`} /><View class={`w-2 h-2 rounded-sm ${tone}`} /><View class={`w-2 h-2 rounded-sm ${tone}`} /></View>;
-  if (index === 1) return <View class="w-5 h-5 gap-1 justify-center"><View class={`h-1 rounded-full ${tone}`} /><View class={`h-1 rounded-full ${tone}`} /><View class={`h-1 rounded-full ${tone}`} /></View>;
-  if (index === 2) return <View class={`w-4 h-5 rounded-sm border-2 ${active ? "border-[#2f6d54]" : "border-[#718096] dark:border-[#8fa0b4]"} p-1 gap-1`}><View class={`h-[2px] rounded-full ${tone}`} /><View class={`h-[2px] rounded-full ${tone}`} /><View class={`h-[2px] rounded-full ${tone}`} /></View>;
-  return <View class={`w-5 h-5 rounded-full border-2 ${active ? "border-[#2f6d54]" : "border-[#718096] dark:border-[#8fa0b4]"} items-center justify-center`}><View class={`w-2 h-2 rounded-full ${tone}`} /></View>;
-}
-
-const mobileTabItems: TabBarItem[] = [
-  {
-    title: "仪表盘",
-    icon: <Icon symbol="home" svg="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z'/></svg>" />,
-  },
-  {
-    title: "代理",
-    icon: <Icon symbol="globe" svg="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0c2.1 2.4 3.2 5.4 3.2 9S14.1 18.6 12 21m0-18C9.9 5.4 8.8 8.4 8.8 12s1.1 6.6 3.2 9M3.3 9h17.4M3.3 15h17.4'/></svg>" />,
-  },
-  {
-    title: "配置",
-    icon: <Icon symbol="doc" svg="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M6 3h8l4 4v14H6zM14 3v5h5M9 13h6m-6 4h6'/></svg>" />,
-  },
-  {
-    title: "设置",
-    icon: <Icon symbol="gear" svg="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='m12 3 1 2.1 2.3.8 2.1-1 1.7 1.7-1 2.1.8 2.3L21 12l-2.1 1 .8 2.3 1 2.1-1.7 1.7-2.1-1-2.3.8L12 21l-1-2.1-2.3-.8-2.1 1-1.7-1.7 1-2.1L6.1 13 3 12l3.1-1 .8-2.3-1-2.1 1.7-1.7 2.1 1 2.3-.8zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'/></svg>" />,
-  },
+let polling: Promise<void> | undefined;
+const ready = signal(false);
+const notice = signal("");
+const failure = signal("");
+const groupName = signal("");
+const samples = signal<{ up: number; down: number }[]>([]);
+const draft = signal<Draft>({ id: "", revision: "", name: "", yaml: "" });
+const groups = signal<ProxyGroup[]>([]);
+const profiles = signal<Profile[]>([]);
+const activeProfile = computed(() => profiles().find(p => p.active));
+const currentMode = computed(()=>runtime().mode);
+const routeFingerprint = computed(() => JSON.stringify([
+  status().running, status().port, activeProfile()?.id, runtime().mode,
+  groups().map(group => [group.name, group.now]), vpn().state, desktopState().proxy, desktopState().tun
+]));
+const isAndroid = platform.os === "android";
+const desktop = platform.desktop;
+const wide = computed(() => desktop && windowSize().width >= 820);
+const nav: { page: Page; label: string; glyph: string }[] = [
+  { page: "dashboard", label: "仪表盘", glyph: "dashboard" },
+  { page: "proxies", label: "代理", glyph: "globe" },
+  { page: "profiles", label: "配置", glyph: "file" },
+  { page: "tools", label: "工具", glyph: "tools" },
 ];
+const titles: Record<Page, string> = { dashboard: "仪表盘", proxies: "代理", profiles: "配置", tools: "工具", connections: "请求", logs: "日志", rules: "规则", network:"网络", dns:"DNS", theme:"主题", about:"关于", access:"访问控制", edit:"编辑配置" };
+const ink = "text-foreground";
+const muted = "text-muted-foreground";
+const accent = "text-primary";
+const card = "rounded-[24px] corner-squircle bg-card px-5 py-[18px] gap-3";
+const inset = "rounded-2xl bg-secondary";
+const input = "rounded-xl bg-muted px-3 py-3 text-sm " + ink;
+const primary = "bg-primary";
+const primaryInk = "text-primary-foreground";
+const row = "flex-row items-center gap-3";
+const line = "flex-row items-center justify-between gap-3";
 
-function isRuntimeAction(action: string) {
-  return ["runtime", "proxy-delay", "proxy-select", "connection-close", "connections-close"].includes(action);
+function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
+function setSnapshot(value: Snapshot) {
+  if(JSON.stringify(value.status)!==JSON.stringify(status()))status.set(value.status);
+  const nextProfiles=value.status.profiles??[];
+  if(JSON.stringify(nextProfiles)!==JSON.stringify(profiles()))profiles.set(nextProfiles);
+  setRuntime(value.runtime);
+  if (value.status.running && value.runtime.traffic) {
+    const { up, down } = value.runtime.traffic;
+    if (typeof up === "number" && typeof down === "number") samples.set([...samples().slice(-29), { up, down }]);
+  } else samples.set([]);
 }
-
-async function call(command: string, params: Record<string, unknown> = {}) {
-  busy.set(true);
+function setRuntime(value: Runtime) {
+  recordConnections(value.connections ?? []);
+  runtime.set(value);
+  const next=(value.proxies??[]).filter(group=>!group.hidden);
+  if(JSON.stringify(next)!==JSON.stringify(groups()))groups.set(next);
+}
+async function command<T>(name: string, params: Record<string, unknown> = {}): Promise<T> {
+  return await host.call("client.command", { command: name, params }, { timeout: 180000 }) as T;
+}
+async function checkExit(force = false) {
+  if (!ready() || page() !== "dashboard" || vpn().state === "connecting" || vpn().state === "disconnecting") return;
+  const key = routeFingerprint();
+  if (probing) return;
+  if (!force && key === probeKey && Date.now() - probeTime < 90_000) return;
+  probing = true;
+  probeKey = key;
+  probeTime = Date.now();
+  exitPhase.set("checking");
   try {
-    const result = await host.call("client.command", { command, params });
-    if (result && typeof result === "object" && "status" in result && "runtime" in result) {
-      const snapshot = result as { status: Status; runtime: Runtime };
-      status.set(snapshot.status);
-      runtime.set(snapshot.runtime);
-      message.set(command === "start" ? "核心已启动" : command === "stop" ? "核心已停止" : "已更新");
-      return command === "snapshot" ? result : snapshot;
-    }
-    if (result && typeof result === "object" && isRuntimeAction(command)) runtime.set(result as Runtime);
-    if (command === "state" && result && typeof result === "object") status.set(result as Status);
-    message.set(command === "start" ? "核心已启动" : command === "stop" ? "核心已停止" : "已更新");
-    return result;
-  } catch (error) {
-    message.set(error instanceof Error ? error.message : "操作失败");
-    return undefined;
+    const direct = !status().running && !vpn().connected && vpn().state !== "connecting" &&
+      !desktopState().proxy && !desktopState().tun && !status().tun;
+    const result = await command<ExitInfo>("exit-ip", { allowDirect: direct });
+    if (key !== routeFingerprint()) return;
+    exitInfo.set(result);
+    exitPhase.set("ready");
+  } catch (_) {
+    if (key === routeFingerprint()) exitPhase.set("failed");
   } finally {
-    busy.set(false);
+    probing = false;
+    if (key !== routeFingerprint() && page() === "dashboard" && !busy()) void checkExit();
   }
 }
-
 async function refresh() {
-  await call("snapshot");
-  if (platform.os === "android") {
-    const vpn = await host.call("vpn.state", {});
-    if (vpn && typeof vpn === "object" && "connected" in vpn) vpnConnected.set(Boolean((vpn as { connected?: unknown }).connected));
-  }
-  const next = status();
-  if (!bypassLoaded()) bypassDraft.set(next.bypass ?? "");
-  if (!portsLoaded()) {
-    controllerPort.set(next.ports?.controller ? String(next.ports.controller) : "");
-    portsLoaded.set(true);
-  }
+  if (busy()) return;
+  if (polling) return polling;
+  polling = (async () => {
+    try {
+      setSnapshot(await command<Snapshot>("snapshot"));
+      if (isAndroid) vpn.set(await host.call("vpn.state", {}) as Vpn);
+      if (desktop) desktopState.set(await host.call("desktop.state", {}) as Desktop);
+      ready.set(true);
+      failure.set("");
+      if (vpn().error) notice.set(vpn().error!);
+    } catch (error) { failure.set(errorText(error)); }
+  })();
+  try { await polling; }
+  finally { polling = undefined; if (!busy() && !failure()) void checkExit(); }
 }
-
-async function operate(action: string, body: Record<string, unknown> = {}) {
-  const result = await call(action, body);
-  if (result === undefined) return;
-  await refresh();
+async function run<T>(work: () => Promise<T>, success = "") {
+  if (busy()) return;
+  busy.set(true);
+  notice.set("");
+  try {
+    if (polling) await polling;
+    const value = await work();
+    if (success) notice.set(success);
+    return value;
+  } catch (error) { notice.set(errorText(error)); return undefined; }
+  finally { busy.set(false); if (!failure()) void checkExit(); }
 }
-
+async function mutate(name: string, params: Record<string, unknown> = {}, success = "") {
+  const result = await run(async () => {
+    const value = await command<unknown>(name, params);
+    if (name === "proxy-delay" || name === "proxy-node-delay") setRuntime(value as Runtime);
+    else setSnapshot(await command<Snapshot>("snapshot"));
+    return value;
+  }, success);
+  return result;
+}
 async function toggleVpn() {
-  const result = await host.call("vpn.toggle", {});
-  if (result && typeof result === "object" && "connected" in result) {
-    vpnConnected.set(Boolean((result as { connected?: unknown }).connected));
+  await run(async () => {
+    vpn.set(await host.call("vpn.toggle", {}) as Vpn);
+    if (vpn().error) notice.set(vpn().error!);
+  });
+  await refresh();
+}
+async function toggleDesktop(kind: "proxy" | "tun") {
+  await run(async () => {
+    desktopState.set(await host.call(kind === "proxy" ? "desktop.toggle-proxy" : "desktop.toggle-tun", {}) as Desktop);
+    setSnapshot(await command<Snapshot>("snapshot"));
+  });
+}
+async function hostAction(name: string) { await run(() => host.call(name, {})); }
+function go(next: Page, pop=false) {
+  if (next === page()) return;
+  const from=page(), turn=++pageTurn;
+  const nextIsTop=isTop(next), fromIsTop=isTop(from);
+  const route=!(nextIsTop&&fromIsTop);
+  if(!pop) stack.set(nextIsTop?[]:[...stack(),from]);
+  const fresh=getPageMotion(next);
+  const activeLayers=visibleLayers();
+  const direction=route?(pop?-1:1):(nav.findIndex(item=>item.page===next)>=nav.findIndex(item=>item.page===from)?1:-1);
+  const width=windowSize().width;
+  const slide=!route&&tabAnimation()==="slide";
+  if(!visited().includes(next))visited.set([...visited(),next]);
+  notice.set("");
+  if(reduceMotion()||(!route&&wide())) {
+    page.set(next); visibleLayers.set([next]); fresh.opacity.set(1);fresh.offset.set(0);fresh.scale.set(1);
+    for(const value of activeLayers)if(value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
+  } else {
+    if(!activeLayers.includes(next)){fresh.opacity.set(slide?1:0);fresh.offset.set(slide?direction*width:0);fresh.scale.set(route?(pop?1.04:.86):1);}
+    page.set(next);
+    visibleLayers.set([...activeLayers.filter(value=>value!==next),next]);
+    const duration=route?340:slide?300:220;
+    const easing: [number,number,number,number]=route?[.18,.82,.22,1]:slide?[0,0,.58,1]:[.42,0,.58,1];
+    const tasks=[] as Promise<unknown>[];
+    for(const value of activeLayers) {
+      if(value===next)continue;
+      const motion=getPageMotion(value);
+      tasks.push(motion.opacity.timing(0,{duration,easing}));
+      tasks.push(motion.offset.timing(slide?-direction*width:0,{duration,easing}));
+      tasks.push(motion.scale.timing(route?(pop?.86:.96):1,{duration,easing}));
+    }
+    tasks.push(fresh.opacity.timing(1,{duration,easing}),fresh.offset.timing(0,{duration,easing}),fresh.scale.timing(1,{duration,easing}));
+    void Promise.all(tasks).then(()=>{
+      if(turn!==pageTurn)return;
+      visibleLayers.set([next]);
+      for(const value of activeLayers)if(value!==next){getPageMotion(value).offset.set(0);getPageMotion(value).scale.set(1);}
+    });
   }
+  if(next==="dashboard")void checkExit();
+}
+function back() {
+  if(page()==="access" && accessDirty()){void confirmAccessExit(accessProps).then(ok=>{if(ok)back();});return;}
+  const history=stack();
+  if(!history.length){go("dashboard",true);return;}
+  stack.set(history.slice(0,-1));go(history[history.length-1],true);
+}
+function isTop(value: Page) { return nav.some(item => item.page === value) || (wide() && value === "connections"); }
+function navSelected(value: Page) {
+  const root=isTop(page())?page():stack().find(isTop)??"tools";
+  return root===value;
+}
+function formatBytes(value?: number | null, rate = false) {
+  if (value == null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let amount = Math.max(0, value), unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) { amount /= 1024; unit++; }
+  return (unit === 0 ? String(Math.round(amount)) : amount.toFixed(1)) + " " + units[unit] + (rate ? "/s" : "");
+}
+function elapsed(seconds?: number | null) {
+  if (seconds == null) return "—";
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2, "0")).join(":");
 }
 
-function Header() {
-  const desktop = platform.desktop;
-  if (desktop) return (
-    <View class="flex-row items-center justify-between gap-4 px-7 py-5 border-b border-[#dfe5ec] dark:border-[#2c3948] bg-[#fbfcfe] dark:bg-[#151c25]">
-      <View class="gap-1"><Text class="text-xl font-bold text-[#172033] dark:text-[#f3f6fa]">Mihomo</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">统一代理工作区</Text></View>
-      <View class="flex-row items-center gap-2">
-        <View class={`flex-row items-center gap-2 px-3 h-9 rounded-full ${status().running ? "bg-[#eaf5ee]" : "bg-[#f3f4f6]"}`}><View class={`w-2 h-2 rounded-full ${status().running ? "bg-[#18a56b]" : "bg-[#94a3b8]"}`} /><Text class={`text-xs font-semibold ${status().running ? "text-[#267052]" : "text-[#64748b]"}`}>{status().running ? "运行中" : "已停止"}</Text></View>
-        <Button class="h-10 px-4 items-center justify-center rounded-xl bg-[#edf1f8]" disabled={busy()} onPress={refresh}><Text class="text-sm font-semibold text-[#334155] dark:text-[#d4deea]">刷新</Text></Button>
-        <Button class="h-10 px-4 items-center justify-center rounded-xl bg-[#206448]" disabled={busy()} onPress={() => operate(status().running ? "stop" : "start")}><Text class="text-sm font-semibold text-white">{status().running ? "停止核心" : "启动核心"}</Text></Button>
+function Glyph(props: { name: string; tone?: string; size?: string }) {
+  const dimension = props.size === "text-3xl" ? 32 : props.size === "text-4xl" ? 40 : 24;
+  return <Canvas style={{ width: dimension, height: dimension }} draw={(cx, size) => {
+    const p=palette();
+    cx.scale(size.width / 24, size.height / 24);
+    const color = props.tone === accent ? p.primary : props.tone===primaryInk?p.onPrimary : props.tone===ink?p.ink:p.muted;
+    cx.strokeStyle = color; cx.fillStyle = color; cx.lineWidth = 1.8;
+    cx.lineCap = "round"; cx.lineJoin = "round";
+    const path = (points: number[][]) => {
+      cx.beginPath(); points.forEach((p,i) => i ? cx.lineTo(p[0],p[1]) : cx.moveTo(p[0],p[1])); cx.stroke();
+    };
+    const circle = (x:number,y:number,r:number) => { cx.beginPath(); cx.arc(x,y,r,0,Math.PI*2); cx.stroke(); };
+    switch (props.name) {
+      case "dashboard":
+        for (const x of [3,13]) for (const y of [3,13]) { cx.beginPath(); cx.roundRect(x,y,8,8,2); cx.fill(); } break;
+      case "globe": circle(12,12,9); cx.beginPath(); cx.ellipse(12,12,4,9,0,0,Math.PI*2);cx.stroke();path([[3,12],[21,12]]);break;
+      case "file": path([[6,3],[14,3],[19,8],[19,21],[6,21],[6,3]]);path([[14,3],[14,8],[19,8]]);path([[9,12],[16,12]]);path([[9,16],[16,16]]);break;
+      case "tools": cx.beginPath();cx.roundRect(3,8,18,12,3);cx.stroke();path([[8,8],[8,4],[16,4],[16,8]]);path([[3,13],[21,13]]);cx.fillRect(10,11,4,4);break;
+      case "connections": circle(12,4,2);circle(4,19,2);circle(20,19,2);path([[11,6],[5,17]]);path([[13,6],[19,17]]);path([[6,19],[18,19]]);break;
+      case "rules": path([[5,5],[19,5],[19,19],[5,19],[5,5]]);for(const y of [9,12,15]) { cx.fillRect(8,y-1,2,2); path([[12,y],[16,y]]); } break;
+      case "logs": for (const y of [6,12,18]) path([[4,y],[20,y]]);break;
+      case "settings": circle(12,12,4);circle(12,12,9);for(let i=0;i<8;i++){ const t=i*Math.PI/4;path([[12+9*Math.cos(t),12+9*Math.sin(t)],[12+11*Math.cos(t),12+11*Math.sin(t)]]); }break;
+      case "sync": path([[4,8],[20,8],[16,4]]);path([[20,16],[4,16],[8,20]]);break;
+      case "refresh": cx.beginPath();cx.arc(12,12,8,.15,Math.PI*1.85);cx.stroke();path([[20,3],[20,9],[14,9]]);break;
+      case "plus": path([[12,4],[12,20]]);path([[4,12],[20,12]]);break;
+      case "back": path([[15,5],[8,12],[15,19]]);break;
+      case "chevron": path([[9,5],[16,12],[9,19]]);break;
+      case "play": cx.beginPath();cx.moveTo(8,4);cx.lineTo(20,12);cx.lineTo(8,20);cx.closePath();cx.fill();break;
+      case "pause": cx.beginPath();cx.roundRect(6,4,4,16,2);cx.roundRect(14,4,4,16,2);cx.fill();break;
+      case "shield": path([[12,3],[20,6],[19,15],[12,21],[5,15],[4,6],[12,3]]);path([[9,12],[11,14],[15,9]]);break;
+      case "up": path([[12,20],[12,4],[6,10]]);path([[12,4],[18,10]]);break;
+      case "down": path([[12,4],[12,20],[6,14]]);path([[12,20],[18,14]]);break;
+      default: circle(12,12,8);circle(12,12,2);break;
+    }
+  }}/>;
+}
+function Label(props: { text: string; glyph?: string }) {
+  return <View class={row}>{props.glyph ? <Glyph name={props.glyph} /> : null}<Text class={"text-sm font-semibold " + ink}>{props.text}</Text></View>;
+}
+function Action(props: { label: string; onPress: () => void; primary?: boolean; disabled?: boolean }) {
+  return <Button disabled={props.disabled ?? busy()} class={"min-h-11 rounded-full px-4 justify-center items-center active:scale-[0.97] transition-transform duration-150 ease-out motion-reduce:transition-none active:opacity-70 " + (props.primary ? primary : inset)} onPress={props.onPress}><Text class={"font-semibold text-sm " + (props.primary ? primaryInk : ink)}>{props.label}</Text></Button>;
+}
+function IconAction(props: { glyph: string; label: string; onPress: () => void; disabled?: boolean }) {
+  return <Button accessibilityLabel={props.label} disabled={props.disabled ?? false} class={"w-11 h-11 rounded-full items-center justify-center active:scale-[0.97] transition-transform duration-150 ease-out motion-reduce:transition-none active:opacity-70 " + inset} onPress={props.onPress}><Glyph name={props.glyph} tone={ink} /></Button>;
+}
+function SwitchRow(props: { label: string; checked: boolean; detail?: string; onPress: () => void; disabled?: boolean }) {
+  return <Button role="switch" accessibilityState={{ checked: props.checked }} disabled={props.disabled ?? false} class={card + " " + line + " min-h-[72px]"} onPress={props.onPress}>
+    <View class={row + " flex-1 min-w-0"}><View class={"w-11 h-11 rounded-full items-center justify-center " + inset}><Glyph name="shield" tone={accent}/></View><View class="flex-1 min-w-0 gap-1"><Text class={"text-base font-semibold " + ink}>{props.label}</Text>{props.detail ? <Text class={"text-xs " + muted}>{props.detail}</Text> : null}</View></View>
+    <View class={"w-14 h-8 rounded-full p-1 flex-row " + (props.checked ? primary + " justify-end" : "bg-muted justify-start")}><View class="w-6 h-6 rounded-full bg-card" /></View>
+  </Button>;
+}
+function Header(props: { value: Page }) {
+  return <View testID="page-header" class={"h-[60px] px-5 " + line} style={{pointerEvents:"box-none"}}>
+    <View class={row + " flex-1 min-w-0"}>{!isTop(props.value) ? <Button accessibilityLabel="返回" class="w-11 h-11 rounded-full items-center justify-center" onPress={back}><Glyph name="back" tone={ink}/></Button> : null}<Text class={"text-[24px] font-semibold flex-1 " + ink}>{titles[props.value]}</Text></View>
+    {props.value === "profiles" ? <ProfileHeaderActions {...profileProps}/> : props.value==="access"?<AccessHeaderActions {...accessProps}/>:
+      (["dashboard","connections","logs","rules"].includes(props.value)?<Button accessibilityLabel="刷新" class="w-11 h-11 rounded-full items-center justify-center active:opacity-60" onPress={async () => { await refresh(); if (props.value === "dashboard") void checkExit(true); }} disabled={busy()}><Glyph name="refresh" tone={ink}/></Button>:null)}
+  </View>;
+}
+function StatusCard() {
+  const active=()=>isAndroid?vpn().connected:Boolean(status().running);
+  const country=()=>{const code=exitInfo()?.countryCode?.toLowerCase();return code&&flags[code]?code:"";};
+  return <View class={card+" relative overflow-hidden"} style={{boxShadow:"0 2px 6px #0000000a, 0 12px 32px -6px #00000017"}}>
+    <View class={line}>
+      <View class="flex-1 min-w-0 gap-4">
+        <View class={row}><Glyph name="shield"/><Text class={"text-sm font-semibold "+ink}>状态</Text>
+          <View class={"flex-row items-center rounded-full px-2 py-1 gap-1 "+(active()?"bg-[#d9eddd] dark:bg-[#254a35]":inset)}>
+            {active()?<View class="w-2 h-2 rounded-full bg-[#28774b] dark:bg-[#8fe0a8]"/>:null}
+            <Text class={"text-xs font-semibold "+(active()?"text-[#246039] dark:text-[#a6e7b3]":muted)}>{active()?"运行中":status().running?"核心就绪":ready()?"未运行":"正在连接"}</Text>
+          </View>
+        </View>
+        <View class="flex-row items-center gap-2 min-w-0">
+          <ExitGlobe country={country} countryLabel={()=>exitInfo()?.country??""} checking={()=>exitPhase()==="checking"} refresh={()=>void checkExit(true)}/>
+          <View class="flex-1 min-w-0 gap-1">
+            <Text testID="exit-ip" class={"text-[21px] font-semibold "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:exitInfo()?.ip.includes(":")?2:1,fontVariant:["tabular-nums"]}}>{exitInfo()?.ip??(exitPhase()==="failed"?"检测失败":"正在检测")}</Text>
+            <View class="flex-row"><View class={inset+" px-2 py-1"}><Text class={"text-xs "+muted}>{exitPhase()==="checking"?"检测中":exitPhase()==="failed"?(exitInfo()?"上次结果":"点击重试"):exitInfo()?.route==="mihomo"?"代理出口":"本机公网"}</Text></View></View>
+          </View>
+        </View>
+        <View class="flex-row items-start gap-4">
+          <View class="gap-1 min-w-0"><Text class={"text-xs "+muted}>运行时长</Text><Text class={"text-sm font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{active()?elapsed(runtime().uptimeSeconds):"—"}</Text></View>
+          <View class="gap-1 flex-1 min-w-0"><Text class={"text-xs "+muted}>组织</Text><Text class={"text-sm font-semibold "+ink} style={{numberOfLines:2}}>{exitInfo()?.organization??"—"}</Text></View>
+        </View>
       </View>
+      <BloomPower active={active} label={()=>isAndroid?(active()?"断开 VPN":"连接 VPN"):(active()?"停止核心":"启动核心")} disabled={()=>busy()||(isAndroid&&(vpn().state==="connecting"||vpn().state==="disconnecting"))} toggle={()=>{void(isAndroid?toggleVpn():mutate(status().running?"stop":"start"));}}/>
     </View>
-  );
-  return (
-    <View class="gap-3 px-5 py-4 bg-[#f7faf8] dark:bg-[#151c25] border-b border-[#e4ece7] dark:border-[#2c3948]">
-      <View class="flex-row items-center justify-between gap-3">
-        <View class="min-w-0 flex-1 gap-1"><Text class="text-xl font-bold text-[#172033] dark:text-[#f3f6fa]">Mihomo</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">{pages[current()]} · 统一代理工作区</Text></View>
-        <View class={`flex-row items-center gap-2 px-3 h-9 rounded-full ${status().running ? "bg-[#eaf5ee]" : "bg-[#f3f4f6]"}`}><View class={`w-2 h-2 rounded-full ${status().running ? "bg-[#18a56b]" : "bg-[#94a3b8]"}`} /><Text class={`text-xs font-semibold ${status().running ? "text-[#267052]" : "text-[#64748b]"}`}>{status().running ? "运行中" : "已停止"}</Text></View>
-      </View>
-      <View class="flex-row gap-2">
-        <Button class="min-w-0 flex-1 h-11 items-center justify-center rounded-xl bg-[#d6f9e6]" onPress={toggleVpn}><Text class="text-sm font-semibold text-[#15543a]">{vpnConnected() ? "断开 VPN" : "连接 VPN"}</Text></Button>
-        <Button class="h-11 w-20 items-center justify-center rounded-xl bg-[#e7efe9]" disabled={busy()} onPress={refresh}><Text class="text-sm font-semibold text-[#315d49]">刷新</Text></Button>
-      </View>
+    {status().startError?<Text class="text-sm text-[#bb3939] dark:text-[#ffaaaa]">{status().startError}</Text>:null}
+  </View>;
+}
+function TrafficPlot(props: { direction: "up" | "down" }) {
+  return <Canvas class="h-10 w-full" draw={(cx, size) => {
+    const points = samples().map(s => s[props.direction]);
+    if (points.length < 2) return;
+    const peak = Math.max(1, ...points);
+    cx.beginPath();
+    points.forEach((value, i) => {
+      const x = i * size.width / (points.length - 1), y = size.height - 2 - value / peak * (size.height - 4);
+      if (i === 0) cx.moveTo(x, y);
+      else cx.lineTo(x, y);
+    });
+    cx.strokeStyle = palette().primary;
+    cx.lineWidth = 2;
+    cx.stroke();
+  }} />;
+}
+function TrafficCell(props: { direction: "up" | "down"; total: "uploadTotal" | "downloadTotal"; label: string }) {
+  return <View class={"flex-1 min-w-0 p-3 gap-2 " + inset}><View class={row}><Glyph name={props.direction} tone={accent} /><Text class={"text-sm font-semibold " + muted}>{props.label}</Text></View><Text class={"text-xl font-bold " + ink} style={{ numberOfLines: 1 }}>{formatBytes(runtime().traffic?.[props.direction], true)}</Text><Text class={"text-xs " + muted}>累计 {formatBytes(runtime().traffic?.[props.total])}</Text><TrafficPlot direction={props.direction} /></View>;
+}
+function SpeedCard() {
+  return <View class={card}><Label text="网络速度" glyph="up" /><View class="flex-row gap-2"><TrafficCell direction="up" total="uploadTotal" label="上传" /><TrafficCell direction="down" total="downloadTotal" label="下载" /></View></View>;
+}
+function ModeCard() {
+  return <View class={card}><Label text="出站模式" glyph="rules" /><View class="flex-row gap-1">{([{ mode: "rule", label: "规则", glyph: "rules" }, { mode: "global", label: "全局", glyph: "globe" }, { mode: "direct", label: "直连", glyph: "◎" }]).map(option =>
+    <Button selected={runtime().mode === option.mode} disabled={!runtime().mode || busy()} class={"flex-1 min-w-0 h-[52px] rounded-[16px] corner-squircle items-center justify-center gap-1 " + (runtime().mode === option.mode ? primary : inset)} style={{transitionProperty:reduceMotion()?"none":"colors",transitionDuration:220,transitionTimingFunction:"ease-in-out"}} onPress={() => mutate("mode-set", { mode: option.mode })}><Glyph name={option.glyph} tone={runtime().mode === option.mode ? primaryInk : muted} /><Text class={"text-sm font-semibold " + (runtime().mode === option.mode ? primaryInk : ink)}>{option.label}</Text></Button>)}</View></View>;
+}
+function DashboardProfileCard() {
+  const profile=activeProfile;
+  const usage=()=>profile()?.usage;
+  const total=()=>usage()?.total??0;
+  const used=()=>(usage()?.upload??0)+(usage()?.download??0);
+  const canShowUsage=()=>total()>0&&usage()?.upload!=null&&usage()?.download!=null;
+  return <View testID="dashboard-profile-card" class={card+" min-w-0 overflow-hidden"}>
+    <View class={line}>
+      <Button accessibilityLabel="配置管理" class={row+" flex-1 min-w-0 h-10"} onPress={()=>go("profiles")}><Label text="配置" glyph="file"/><View class="flex-1"/><Glyph name="chevron"/></Button>
+      {profile()?.remote?<IconAction glyph="refresh" label="更新订阅" disabled={busy()} onPress={async()=>{
+        const id=profile()?.id;
+        if(!id)return;
+        if(profile()?.draft&&!await confirm("更新配置","覆盖尚未启用的修改？"))return;
+        if(await mutate("profile-refresh",{id})!==undefined)await mutate("profile-activate",{id},"已更新配置");
+      }}/>:null}
     </View>
-  );
+    <Button class="flex-none min-w-0 gap-2" onPress={()=>go("profiles")}>
+      <Text testID="dashboard-profile-name" class={"text-lg font-semibold "+ink} style={{numberOfLines:1}}>{profile()?.name??"添加配置"}</Text>
+      {profile()?<View class={line}>
+        <Text class={"text-xs flex-1 min-w-0 "+muted} style={{numberOfLines:1}}>{profile()?.updatedAt?"更新于 "+new Date(profile()!.updatedAt!*1000).toLocaleDateString():""}</Text>
+        <Text class={"text-xs shrink-0 "+muted}>{profile()?.remote?"远程":"本地"}</Text>
+      </View>:null}
+      {canShowUsage()?<View testID="dashboard-profile-usage" class="gap-1">
+        <View class={line}><Text class={"font-semibold min-w-0 flex-1 "+ink} style={{numberOfLines:1}}>{formatBytes(used())}</Text><Text class={"text-xs "+muted}>{formatBytes(total())}</Text></View>
+        <View class="h-2 rounded-full bg-muted overflow-hidden"><View class={primary+" h-2 rounded-full"} style={{width:`${Math.min(100, Math.max(0,used()/total()*100))}%`}}/></View>
+      </View>:null}
+    </Button>
+  </View>;
 }
-
-function runningLabel() {
-  return status().running ? (status().tun ? "TUN 运行中" : "运行中") : "未连接";
-}
-
-function formatRate(value?: number) {
-  if (!value) return "0 B/s";
-  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB/s`;
-  if (value >= 1024) return `${(value / 1024).toFixed(1)} KB/s`;
-  return `${Math.round(value)} B/s`;
-}
-
-function formatBytes(value?: number) {
-  if (!value) return "0 B";
-  if (value >= 1024 * 1024 * 1024) return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`;
-  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
-  if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${Math.round(value)} B`;
-}
-
-function Overview() {
-  const groups = computed(() => runtime().proxies ?? []);
-  const connections = computed(() => runtime().connections ?? []);
-  const traffic = computed(() => runtime().traffic ?? {});
-  const desktop = platform.desktop;
-  return (
-    <View class={desktop ? "gap-5" : "gap-4"}>
-      <View class={desktop ? "rounded-[28px] bg-[#193f32] p-6 gap-4" : "rounded-3xl bg-[#193f32] p-5 gap-3"}>
-        <View class="flex-row items-center justify-between gap-3"><View class="min-w-0 flex-1 gap-1"><Text class={desktop ? "text-sm font-semibold text-[#bcebd2]" : "text-xs font-semibold text-[#bcebd2]"}>Mihomo 状态</Text><Text class={desktop ? "text-3xl font-bold text-white" : "text-2xl font-bold text-white"}>{runningLabel()}</Text></View><View class={desktop ? "rounded-full bg-[#d7f4e3] px-4 py-2" : "rounded-full bg-[#d7f4e3] px-3 py-2"}><Text class="text-sm font-semibold text-[#216447]">{status().tun ? "TUN 已启用" : "系统代理"}</Text></View></View>
-        <Text class="text-sm text-[#c6e8d5]">{message()}</Text>
-        <View class="flex-row gap-3"><Button class={desktop ? "flex-1 h-11 items-center justify-center rounded-xl bg-[#d7f4e3]" : "flex-1 h-11 items-center justify-center rounded-xl bg-[#d7f4e3]"} disabled={busy()} onPress={() => operate(status().running ? "stop" : "start")}><Text class="text-sm font-semibold text-[#1e513d]">{status().running ? "停止核心" : "启动核心"}</Text></Button><Button class={desktop ? "h-11 px-4 items-center justify-center rounded-xl bg-[#326b54]" : "h-11 w-20 items-center justify-center rounded-xl bg-[#326b54]"} disabled={busy()} onPress={refresh}><Text class="text-sm font-semibold text-white">刷新</Text></Button></View>
+function DashboardGroupsCard() {
+  const shortLabel=(name:string)=>Array.from(name.trim()).slice(0,1).join("")||"◎";
+  return <View testID="dashboard-groups-card" class={card+" min-w-0 overflow-hidden"}>
+    <Button accessibilityLabel="查看代理组" class={line+" min-h-10"} onPress={()=>go("proxies")}><Label text="代理组" glyph="globe"/><Glyph name="chevron"/></Button>
+    {groups().length?<View class={line+" flex-none min-w-0"}>
+      <Button class="flex-row flex-1 min-w-0 items-end gap-1" onPress={()=>go("proxies")}><Text testID="dashboard-group-count" class={"text-[32px] font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{String(groups().length)}</Text><Text class={"text-sm mb-1 "+muted}>个</Text></Button>
+      <View class="flex-row items-center gap-1 shrink-0" testID="dashboard-group-badges">
+        {groups().slice(0,3).map(group=><Button accessibilityLabel={"打开代理组 "+group.name} class={inset+" w-9 h-9 items-center justify-center overflow-hidden"} onPress={()=>{groupName.set(group.name);go("proxies");}}><Text class={"text-base font-semibold "+ink} style={{numberOfLines:1}}>{shortLabel(group.name)}</Text></Button>)}
+        {groups().length>3?<Button accessibilityLabel="全部代理组" class={inset+" w-9 h-9 items-center justify-center"} onPress={()=>go("proxies")}><Text class={"text-xs font-semibold "+muted}>+{groups().length-3}</Text></Button>:null}
       </View>
-      <View class="flex-row gap-3">
-        <View class="min-w-0 flex-1 basis-0 rounded-2xl bg-white dark:bg-[#19212b] p-4 gap-2"><Text class="text-xs font-semibold text-[#64748b] dark:text-[#8fa0b4]">上传</Text><Text class="text-2xl font-bold text-[#172033] dark:text-[#f3f6fa]">{formatRate(traffic().up)}</Text><Text class="text-xs text-[#94a3b8]">累计 {formatBytes(traffic().uploadTotal)}</Text></View>
-        <View class="min-w-0 flex-1 basis-0 rounded-2xl bg-white dark:bg-[#19212b] p-4 gap-2"><Text class="text-xs font-semibold text-[#64748b] dark:text-[#8fa0b4]">下载</Text><Text class="text-2xl font-bold text-[#172033] dark:text-[#f3f6fa]">{formatRate(traffic().down)}</Text><Text class="text-xs text-[#94a3b8]">累计 {formatBytes(traffic().downloadTotal)}</Text></View>
-      </View>
-      <View class="rounded-2xl bg-white dark:bg-[#19212b] p-5 gap-3"><View class="flex-row items-center justify-between gap-3"><View class="min-w-0 flex-1 gap-1"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">出站模式</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">当前路由方式 · 活动连接 {connections().length}</Text></View><Text class="text-sm font-semibold text-[#2f6d54]">{runtime().mode || "rule"}</Text></View><Button class="h-11 items-center justify-center rounded-xl bg-[#edf6f1]" onPress={() => current.set(1)}><Text class="text-sm font-semibold text-[#2f6d54]">选择节点</Text></Button></View>
-      <View class="rounded-2xl bg-white dark:bg-[#19212b] p-5 gap-3"><View class="flex-row items-center justify-between gap-3"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">策略组</Text><Button class="h-9 px-3 items-center justify-center rounded-lg bg-[#edf6f1]" onPress={() => current.set(1)}><Text class="text-xs font-semibold text-[#2f6d54]">查看全部</Text></Button></View>{groups().slice(0, 4).map((group) => <View class="flex-row items-center justify-between gap-3 border-b border-[#eef1f5] py-3"><Text class="min-w-0 flex-1 text-sm font-medium text-[#273449] dark:text-[#d4deea]">{group.name}</Text><Text class="text-sm text-[#64748b] dark:text-[#8fa0b4]">{group.now || "未选择"}</Text></View>)}{!groups().length ? <Text class="text-sm text-[#94a3b8] dark:text-[#73859a]">暂无运行数据，启动核心后会显示策略组。</Text> : null}</View>
-      <Connections />
-    </View>
-  );
+    </View>:<Text class={"text-sm "+muted}>{currentMode()==="direct"?"直连模式":"暂无代理组"}</Text>}
+  </View>;
 }
-
-function toggleGroup(name: string) {
-  const currentGroups = expandedGroups();
-  expandedGroups.set(currentGroups.includes(name) ? currentGroups.filter((group) => group !== name) : [...currentGroups, name]);
+function Dashboard() {
+  return <Scroll testID="dashboard-scroll" class="flex-1 min-h-0 min-w-0" contentClass="p-3 gap-3" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:12}}>
+    {wide()?<View class="flex-row gap-3 flex-none"><View class="flex-1 min-w-0"><StatusCard/></View><View class="flex-1 min-w-0"><SpeedCard/></View></View>:<>
+      <View class="flex-none w-full min-w-0"><StatusCard/></View><View class="flex-none w-full min-w-0"><SpeedCard/></View>
+    </>}
+    <View class="flex-none w-full min-w-0"><ModeCard/></View>
+    {isAndroid?null:wide()?<View class="flex-row gap-3 flex-none"><View class="flex-1 min-w-0"><SwitchRow label="系统代理" checked={desktopState().proxy??false} disabled={busy()} onPress={()=>toggleDesktop("proxy")}/></View><View class="flex-1 min-w-0"><SwitchRow label="TUN" checked={desktopState().tun??status().tun??false} disabled={busy()} onPress={()=>toggleDesktop("tun")}/></View></View>:<>
+      <View class="flex-none w-full"><SwitchRow label="系统代理" checked={desktopState().proxy??false} disabled={busy()} onPress={()=>toggleDesktop("proxy")}/></View><View class="flex-none w-full"><SwitchRow label="TUN" checked={desktopState().tun??status().tun??false} disabled={busy()} onPress={()=>toggleDesktop("tun")}/></View>
+    </>}
+    {wide()?<View class="flex-row flex-none gap-3"><View class="flex-1 min-w-0"><DashboardProfileCard/></View><View class="flex-1 min-w-0"><DashboardGroupsCard/></View></View>:<>
+      <View class="flex-none w-full min-w-0"><DashboardProfileCard/></View><View class="flex-none w-full min-w-0"><DashboardGroupsCard/></View>
+    </>}
+    {desktop?<View class={card+" "+line+" flex-none"}><Label text="核心内存" glyph="rules"/><Text class={"text-xl font-bold "+ink}>{formatBytes(runtime().memory||undefined)}</Text></View>:null}
+    {desktop?<Button class={card+" "+line+" flex-none"} onPress={()=>go("connections")}><Label text="活动连接" glyph="connections"/><Text class={"font-bold "+accent}>{runtime().connections?.length??0}</Text></Button>:null}
+  </Scroll>;
 }
-
 function Proxies() {
-  const groups = computed(() => {
-    const query = proxyQuery().trim().toLowerCase();
-    return (runtime().proxies ?? []).filter((group) => !query || group.name.toLowerCase().includes(query) || (group.all ?? []).some((node) => node.name.toLowerCase().includes(query)));
-  });
-  const allExpanded = computed(() => groups().length > 0 && groups().every((group) => expandedGroups().includes(group.name)));
-  return <View class="gap-4">
-    <View class="flex-row items-center justify-between gap-3"><View class="min-w-0 flex-1"><Input value={proxyQuery()} placeholder="搜索策略组或节点" class="h-11 rounded-xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => proxyQuery.set(value)} /></View><Button class="h-11 px-3 items-center justify-center rounded-xl bg-[#edf6f1]" onPress={() => expandedGroups.set(allExpanded() ? [] : groups().map((group) => group.name))}><Text class="text-xs font-semibold text-[#2f6d54]">{allExpanded() ? "全部收起" : "全部展开"}</Text></Button></View>
-    <Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">点击策略组查看节点。默认收起，避免十几个节点同时占满页面。</Text>
-    <List each={groups()} keyExtractor={(group) => group.name} estimatedItemSize={108} class="gap-4">
-      {(group) => <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-4 gap-3">
-        <View class="flex-row items-center gap-2"><Button class="min-w-0 flex-1 items-start justify-center" onPress={() => toggleGroup(group().name)}><View class="min-w-0 gap-1"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">{group().name}</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">{group().now || "未选择"} · {(group().all ?? []).length} 个节点</Text></View></Button><Button class="h-10 px-3 items-center justify-center rounded-lg bg-[#edf6f1]" onPress={() => call("proxy-delay", { group: group().name })}><Text class="text-xs font-semibold text-[#2f6d54]">测速</Text></Button><Button class="h-10 w-10 items-center justify-center rounded-lg bg-[#f3f5f7]" onPress={() => toggleGroup(group().name)}><Text class="text-base text-[#475569]">{expandedGroups().includes(group().name) ? "⌃" : "⌄"}</Text></Button></View>
-        {expandedGroups().includes(group().name) ? <List each={(group().all ?? []).slice(0, 80)} keyExtractor={(node) => node.name} estimatedItemSize={42} class="gap-2 border-t border-[#eef1f5] pt-3">{(node) => <Button class="flex-row items-center justify-between rounded-xl px-3 py-3 bg-[#f7faf8] dark:bg-[#111820]" onPress={() => operate("proxy-select", { group: group().name, name: node().name })}><View class="min-w-0 flex-1 flex-row items-center gap-2"><Text class="text-sm text-[#334155] dark:text-[#d4deea]">{node().name}</Text>{node().name === group().now ? <Text class="text-xs font-semibold text-[#2f6d54]">当前</Text> : null}</View><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">{node().delay ? `${node().delay} ms` : "测速"}</Text></Button>}</List> : null}
-      </View>}
-    </List>
-    {!groups().length ? <Text class="text-sm text-[#94a3b8] dark:text-[#73859a]">暂无策略组。</Text> : null}
-  </View>;
+  return <ProxyPage mode={currentMode} groups={groups} running={()=>!!status().running} busy={busy} groupName={groupName} error={()=>runtime().proxyError} onRetry={()=>mutate("proxy-prepare")}
+    onGroupChange={groupName.set} onSelect={(group,name)=>mutate("proxy-select",{group,name})} onDelay={group=>mutate("proxy-delay",{group})} onNodeDelay={(group,name)=>mutate("proxy-node-delay",{group,name})}
+    onUnfix={group=>mutate("proxy-unfix",{group})} onOpenProfiles={()=>go("profiles")}/>;
 }
-
-function Connections() {
-  const connections = computed(() => {
-    const query = connectionQuery().trim().toLowerCase();
-    const filtered = (runtime().connections ?? []).filter((connection) => {
-      const text = `${connection.metadata?.host ?? ""} ${connection.metadata?.destinationIP ?? ""} ${connection.rule ?? ""}`.toLowerCase();
-      return !query || text.includes(query);
-    });
-    return filtered.sort((left, right) => {
-      if (connectionSort() === "target") {
-        const leftTarget = left.metadata?.host ?? left.metadata?.destinationIP ?? "";
-        const rightTarget = right.metadata?.host ?? right.metadata?.destinationIP ?? "";
-        return leftTarget.localeCompare(rightTarget);
-      }
-      return String(right.id ?? "").localeCompare(String(left.id ?? ""));
-    });
-  });
-  return <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-2">
-    <View class="flex-row items-center justify-between gap-3 mb-2"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">连接</Text><View class="flex-row gap-2"><Button class="h-8 px-3 rounded-lg bg-[#eef2ff]" onPress={() => connectionSort.set(connectionSort() === "recent" ? "target" : "recent")}><Text class="text-xs font-semibold text-[#4f46e5]">{connectionSort() === "recent" ? "按目标排序" : "按最近排序"}</Text></Button><Button class="h-8 px-3 rounded-lg bg-[#f3e8e8]" onPress={() => operate("connections-close")}><Text class="text-xs font-semibold text-[#a33b45]">全部关闭</Text></Button></View></View>
-    <Input value={connectionQuery()} placeholder="搜索目标、规则或地址" class="h-10 rounded-lg border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => connectionQuery.set(value)} />
-    <List each={connections()} keyExtractor={(connection) => connection.id || `${connection.metadata?.host || "connection"}-${connection.rule || ""}`} estimatedItemSize={58} class="flex-1">
-      {(connection) => <View class="flex-row items-center justify-between border-b border-[#eef1f5] py-3"><View class="gap-1"><Text class="text-sm text-[#334155] dark:text-[#d4deea]">{connection().metadata?.host || connection().metadata?.destinationIP || "未知目标"}</Text><Text class="text-xs text-[#94a3b8] dark:text-[#73859a]">{connection().rule || connection().metadata?.type || "连接"}</Text></View><Button class="h-8 px-3 rounded-lg bg-[#f8fafc] dark:bg-[#111820]" onPress={() => operate("connection-close", { id: connection().id })}><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">关闭</Text></Button></View>}
-    </List>
-    {!connections().length ? <Text class="text-sm text-[#94a3b8] dark:text-[#73859a]">没有匹配的活动连接。</Text> : null}
-  </View>;
+async function openDraft(id: string) {
+  const value = await run(() => command<Draft>("profile-read", { id }));
+  if (!value) return;
+  draft.set(value);
+  go("edit");
 }
-
-function Logs() {
-  const logs = computed(() => (runtime().logs ?? []).slice(-200));
-  return <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-[#0f172a] p-5 gap-1"><Text class="text-base font-semibold text-white mb-2">核心日志</Text><List each={logs()} keyExtractor={(line) => `${line.type ?? "log"}-${line.text ?? ""}`} estimatedItemSize={22} class="max-h-[360px]">{(line) => <Text class="text-xs text-[#cbd5e1]">{line().text || ""}</Text>}</List>{!logs().length ? <Text class="text-sm text-[#94a3b8] dark:text-[#73859a]">暂无日志。</Text> : null}</View>;
-}
-
-async function openProfile(id: string) {
-  const result = await call("profile-read", { id });
-  if (!result || typeof result !== "object") return;
-  const profile = result as { id?: string; revision?: string; yaml?: string };
-  profileDraft.set({ id: profile.id ?? id, revision: profile.revision ?? "", yaml: profile.yaml ?? "" });
-}
-
-async function saveProfile() {
-  const draft = profileDraft();
-  if (!draft.id || !draft.revision) { message.set("请先选择一份配置"); return; }
-  const result = await call("profile-save", { id: draft.id, revision: draft.revision, yaml: draft.yaml });
-  if (result === undefined) return;
+async function saveDraft() {
+  const value = draft();
+  const result = await run(() => command<Draft>("profile-save", { id: value.id, revision: value.revision, yaml: value.yaml, name: value.name }));
+  if (!result) return;
+  draft.set({ ...value, ...result });
+  go("profiles");
   await refresh();
 }
-
-async function createProfile() {
-  if (!profileName().trim()) { message.set("请输入配置名称"); return; }
-  const result = await call("profile-create", { source: "local", name: profileName(), yaml: profileYaml() });
-  if (result === undefined) return;
-  profileName.set("");
-  await refresh();
+async function confirm(title: string, description: string) {
+  return (await AlertDialog.show({ title, description, actions: [{ id: "cancel", label: "取消", role: "cancel" }, { id: "ok", label: "确认", role: "destructive" }], closeOnEscape: true })).action === "ok";
 }
+const profileProps = { profiles, busy, command, mutate, run, onNotice:(value:string)=>notice.set(value), onEditor:openDraft };
+function Profiles() { return <ProfilesPage {...profileProps}/>; }
+function Edit() { return <Scroll class="flex-1 min-h-0" contentClass="p-3 gap-3" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:12}}><View class={card}><Text class={"text-base font-semibold " + ink}>{draft().name}</Text><Input multiline class={input + " min-h-[360px]"} value={draft().yaml} onChange={({ value }) => draft.set({ ...draft(), yaml: value })}/><Action primary label="保存修改" onPress={saveDraft}/></View></Scroll>; }
 
-function Profiles() {
-  const profiles = computed(() => status().profiles ?? []);
-  const draft = profileDraft();
-  return <View class="gap-4">
-    <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">配置文件</Text>{profiles().map((profile) => <View class="rounded-lg px-3 py-3 bg-[#f8fafc] dark:bg-[#111820] gap-3"><View class="flex-row items-center justify-between"><Button class="flex-1 items-start" onPress={() => openProfile(profile.id)}><View class="gap-1"><Text class="text-sm font-medium text-[#273449]">{profile.name}</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">{profile.active ? "当前启用" : profile.remote ? "订阅配置" : "本地配置"}{profile.draft ? " · 有草稿" : ""}</Text></View></Button><Text class="text-xs font-semibold text-[#4f46e5]">{profile.active ? "编辑" : "选择"}</Text></View><View class="flex-row gap-2">{!profile.active ? <Button class="h-8 px-3 rounded-lg bg-[#eef2ff]" onPress={() => operate("profile-activate", { id: profile.id })}><Text class="text-xs font-semibold text-[#4f46e5]">启用</Text></Button> : null}{profile.remote ? <Button class="h-8 px-3 rounded-lg bg-white dark:bg-[#19212b]" onPress={() => operate("profile-refresh", { id: profile.id })}><Text class="text-xs text-[#334155] dark:text-[#d4deea]">刷新订阅</Text></Button> : null}{!profile.active ? <Button class="h-8 px-3 rounded-lg bg-white dark:bg-[#19212b]" onPress={() => operate("profile-delete", { id: profile.id })}><Text class="text-xs text-[#a33b45]">删除</Text></Button> : null}</View></View>)}{!profiles().length ? <Text class="text-sm text-[#94a3b8] dark:text-[#73859a]">还没有配置文件。</Text> : null}</View>
-    <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3"><View class="flex-row items-center justify-between"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">编辑 YAML</Text><Button class="h-8 px-3 rounded-lg bg-[#4f46e5]" onPress={saveProfile}><Text class="text-xs font-semibold text-white">保存</Text></Button></View><Input multiline value={draft.yaml} placeholder="先选择一份配置" class="min-h-[320px] rounded-xl border border-[#e4e8f0] dark:border-[#2c3948] bg-[#0f172a] p-4 text-xs text-[#dbeafe]" onChange={({ value }) => profileDraft.set({ ...profileDraft(), yaml: value })} /><Text class="text-xs text-[#94a3b8] dark:text-[#73859a]">保存时会先交给 Mihomo 校验，失败会保留上一份可用配置。</Text></View>
-    <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">新增本地配置</Text><Input value={profileName()} placeholder="配置名称" class="h-10 rounded-lg border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => profileName.set(value)} /><Input multiline value={profileYaml()} class="min-h-[170px] rounded-xl border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] p-3 text-xs text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => profileYaml.set(value)} /><Button class="h-10 self-start px-4 rounded-lg bg-[#eef2ff]" onPress={createProfile}><Text class="text-sm font-semibold text-[#4f46e5]">创建配置</Text></Button></View>
+const accessProps={onNotice:(text:string)=>notice.set(text),onSaved:()=>void refresh()};
+const requestProps={busy,mutate,command,onNotice:(value:string)=>notice.set(value)};
+const toolProps:ToolProps={
+  go,busy,running:()=>!!status().running,mode:currentMode,vpnConnected:()=>vpn().connected,
+  systemProxy:()=>!!desktopState().proxy,tun:()=>!!status().tun||!!desktopState().tun,
+  port:()=>status().port,version:()=>runtime().version,animation:tabAnimation,
+  setAnimation:value=>{tabAnimation.set(value);void Storage.setItem("tab-animation",value);},
+  mutate,toggleVpn,toggleDesktop,appRouting:()=>go("access"),command,run
+};
+function NavItem(props:{item:typeof nav[number];selected:()=>boolean;desktop:boolean}) {
+  const scale=createAnimatedValue(1);
+  let last=props.selected();
+  effect(()=>{
+    const next=props.selected();
+    if(next===last)return;last=next;
+    if(next&&!reduceMotion())void scale.keyframes([1,1.1,1],{duration:350,easing:"easeInOut"});
+  });
+  return <Button accessibilityLabel={props.item.label} selected={props.selected()} class={props.desktop?
+    "h-12 px-3 rounded-xl flex-row gap-3 items-center "+(props.selected()?"bg-accent":""):
+    "flex-1 min-w-0 h-[54px] rounded-full items-center justify-center gap-1"} onPress={()=>go(props.item.page)}>
+    <View style={{scale}}><Glyph name={props.item.glyph} tone={props.selected()?accent:muted}/></View>
+    <Text class={(props.desktop?"text-sm":"text-xs")+" font-semibold "+(props.selected()?accent:muted)}>{props.item.label}</Text>
+  </Button>;
+}
+function Nav() {
+  const position=createAnimatedValue(0);
+  const visibility=createAnimatedValue(1);
+  const width=signal(0);
+  const shown=()=>wide()||isTop(page());
+  effect(()=>{
+    const index=Math.max(0,nav.findIndex(item=>navSelected(item.page)));
+    if(reduceMotion())position.set(index);
+    else void position.spring(index,{stiffness:165,damping:20,mass:1});
+  });
+  effect(()=>{
+    const next=shown();
+    if(reduceMotion())visibility.set(+next);
+    else void visibility.timing(+next,{duration:300,easing:next?[0,.0,.2,1]:[.4,0,1,1]});
+  });
+  const items=()=>wide()?[...nav.slice(0,3),{page:"connections" as Page,label:"活动连接",glyph:"connections"},nav[3]]:nav;
+  const lensWidth=()=>Math.max(0,(width()-8)/4);
+  const availableWidth=()=>Math.max(0,windowSize().width-safeArea().left-safeArea().right);
+  return wide()?<View testID="main-navigation" class="w-[210px] gap-2 p-3" style={{backgroundColor:palette().block+(preferences().sidebarBlur?"d9":"ff"),backdropFilter:preferences().sidebarBlur?"blur(16px)":undefined}}>
+    <Text class={"text-xl font-semibold p-3 "+ink}>Relay</Text>
+    {items().map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={true}/>)}
+  </View>:<View testID="navigation-chrome" class="absolute bottom-0 left-0 right-0 items-center" accessibilityElementsHidden={!shown()}
+    style={{paddingBottom:safeArea().bottom+(preferences().floating?12:0),
+      backgroundColor:preferences().floating?"transparent":palette().surface,
+      pointerEvents:shown()?"box-none":"none",opacity:visibility,transform:[{translateY:visibility.mul(-1).add(1).mul(84+safeArea().bottom)}]}}>
+    <View testID="main-navigation" class={"h-[62px] flex-row relative p-1 "+(preferences().floating?"rounded-full":"")+" "+(preferences().glass==="none"||!preferences().floating?"bg-card":"")}
+      style={{width:preferences().floating?Math.min(360,Math.max(0,availableWidth()-42)):availableWidth(),
+        backgroundColor:preferences().glass==="none"||!preferences().floating?palette().surface:palette().surface+(preferences().glass==="ultra"?"b8":"e0"),
+        borderColor:preferences().glass!=="none"&&preferences().floating?palette().outline:"transparent",borderWidth:1,
+        boxShadow:preferences().floating?"0 2px 7px #00000016, 0 7px 18px #00000020":"0 -1px 7px #00000010",
+        backdropFilter:preferences().floating&&preferences().glass!=="none"?`blur(${preferences().glass==="ultra"?24:12}px)`:undefined}}
+      onLayout={({bounds})=>width.set(bounds.size.width)}>
+      <View testID="dock-selection" class="absolute top-1 left-1 h-[54px] rounded-full bg-accent" style={{width:lensWidth(),pointerEvents:"none",transform:[{translateX:position.mul(lensWidth())}]}}/>
+      {items().map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={false}/>)}
+    </View>
   </View>;
 }
-
-async function saveBypass() {
-  bypassLoaded.set(true);
-  await operate("bypass-save", { rules: bypassDraft() });
-}
-
-function Bypass() {
-  return <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3"><View class="flex-row items-center justify-between"><View class="gap-1"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">代理绕过</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">每行一个域名、IP 或 CIDR 网段</Text></View><Button class="h-8 px-3 rounded-lg bg-[#4f46e5]" onPress={saveBypass}><Text class="text-xs font-semibold text-white">应用</Text></Button></View><Input multiline value={bypassDraft()} placeholder="localhost\n192.168.0.0/16" class="min-h-[280px] rounded-xl border border-[#e4e8f0] dark:border-[#2c3948] bg-[#0f172a] p-4 text-sm text-[#dbeafe]" onChange={({ value }) => { bypassLoaded.set(true); bypassDraft.set(value); }} /><Text class="text-xs text-[#94a3b8] dark:text-[#73859a]">Windows 和 Debian 使用系统代理/PAC。Android 通过 VPN 路由规则处理绕过。</Text></View>;
-}
-
-async function configureSync() {
-  const result = await call("sync-configure", { provider: syncProvider(), endpoint: syncEndpoint(), region: syncRegion(), bucket: syncBucket(), key: syncKey(), account: syncAccount(), secret: syncSecret() });
-  if (result === undefined) return;
-  message.set("同步设置已保存");
-}
-
-async function syncAction(action: string) {
-  const result = await call(`sync-${action}`);
-  if (result && typeof result === "object" && "conflict" in result) message.set(String((result as { conflict?: string }).conflict ?? "同步冲突"));
-}
-
-function Sync() {
-  return <View class="gap-4"><View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">多端同步</Text><View class="flex-row gap-2"><Button class={"h-9 px-3 rounded-lg " + (syncProvider() === "webdav" ? "bg-[#eef2ff]" : "bg-[#f8fafc] dark:bg-[#111820]")} onPress={() => syncProvider.set("webdav")}><Text class="text-xs font-semibold text-[#4f46e5]">WebDAV</Text></Button><Button class={"h-9 px-3 rounded-lg " + (syncProvider() === "s3" ? "bg-[#eef2ff]" : "bg-[#f8fafc] dark:bg-[#111820]")} onPress={() => syncProvider.set("s3")}><Text class="text-xs font-semibold text-[#4f46e5]">S3</Text></Button></View><Input value={syncEndpoint()} placeholder="服务地址" class="h-10 rounded-lg border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => syncEndpoint.set(value)} /><View class="flex-row gap-2"><Input value={syncAccount()} placeholder="账号" class="flex-1 h-10 rounded-lg border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => syncAccount.set(value)} /><Input value={syncSecret()} placeholder="密钥" masked class="flex-1 h-10 rounded-lg border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => syncSecret.set(value)} /></View>{syncProvider() === "s3" ? <View class="flex-row gap-2"><Input value={syncRegion()} placeholder="区域" class="flex-1 h-10 rounded-lg border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => syncRegion.set(value)} /><Input value={syncBucket()} placeholder="桶" class="flex-1 h-10 rounded-lg border border-[#f8fafc] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => syncBucket.set(value)} /><Input value={syncKey()} placeholder="对象路径" class="flex-1 h-10 rounded-lg border border-[#f8fafc] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => syncKey.set(value)} /></View> : null}<View class="flex-row gap-2"><Button class="h-10 px-4 rounded-lg bg-[#4f46e5]" onPress={configureSync}><Text class="text-sm font-semibold text-white">保存设置</Text></Button><Button class="h-10 px-4 rounded-lg bg-[#f8fafc] dark:bg-[#111820]" onPress={() => syncAction("test")}><Text class="text-sm font-semibold text-[#334155] dark:text-[#d4deea]">测试连接</Text></Button></View></View><View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">配置同步</Text><View class="flex-row gap-2"><Button class="h-10 px-4 rounded-lg bg-[#eef2ff]" onPress={() => syncAction("upload")}><Text class="text-sm font-semibold text-[#4f46e5]">上传当前配置</Text></Button><Button class="h-10 px-4 rounded-lg bg-[#f8fafc] dark:bg-[#111820]" onPress={() => syncAction("pull")}><Text class="text-sm font-semibold text-[#334155] dark:text-[#d4deea]">拉取远端配置</Text></Button></View></View></View>;
-}
-
-async function savePorts() {
-  const parsePort = (value: string) => value.trim() ? Number(value) : null;
-  await operate("ports-save", { controller: parsePort(controllerPort()) });
-}
-
-function Ports() {
-  return <View class="rounded-2xl border border-[#e4e8f0] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-4"><View class="gap-1"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">控制器端口</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">留空会自动分配。控制器只监听回环地址。</Text></View><Input value={controllerPort()} placeholder="Mihomo 控制器端口" class="h-10 rounded-lg border border-[#e4e8f0] dark:border-[#2c3948] bg-[#f8fafc] dark:bg-[#111820] px-3 text-sm text-[#334155] dark:text-[#d4deea]" onChange={({ value }) => controllerPort.set(value)} /><Button class="h-10 self-start px-4 rounded-lg bg-[#4f46e5]" onPress={savePorts}><Text class="text-sm font-semibold text-white">保存端口</Text></Button></View>;
-}
-
-function Settings() {
-  const android = platform.os === "android";
-  return <View class="gap-4">
-    <Ports />
-    {android ? <View class="rounded-2xl border border-[#dfe5ec] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3"><View class="gap-1"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">分应用代理</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">选择哪些 Android 应用进入 Mihomo VPN。</Text></View><Button class="h-10 self-start px-4 rounded-lg bg-[#eaf2ff]" onPress={async () => { await host.call("app-routing.open", {}); }}><Text class="text-sm font-semibold text-[#1f6feb]">管理应用</Text></Button></View> : null}
-    <View class="rounded-2xl border border-[#dfe5ec] dark:border-[#2c3948] bg-white dark:bg-[#19212b] p-5 gap-3">
-      <View class="gap-1"><Text class="text-base font-semibold text-[#172033] dark:text-[#f3f6fa]">网络模式</Text><Text class="text-xs text-[#64748b] dark:text-[#8fa0b4]">系统代理和 TUN 共用当前 Mihomo 会话。</Text></View>
-      <View class="flex-row gap-2"><Button class="h-10 px-4 rounded-lg bg-[#eaf2ff]" onPress={() => operate("start")}><Text class="text-sm font-semibold text-[#1f6feb]">启动核心</Text></Button><Button class="h-10 px-4 rounded-lg bg-[#f4f6f8]" onPress={() => operate("set-tun", { enabled: !status().tun })}><Text class="text-sm font-semibold text-[#334155] dark:text-[#d4deea]">{status().tun ? "关闭 TUN" : "启用 TUN"}</Text></Button></View>
-    </View><Logs /><Bypass /><Sync />
+function Screen(props: { value: Page }) {
+  // Simple scroll pages run beneath the header. Multi-control pages keep
+  // search/filter controls pinned, but their list still runs beneath the dock.
+  const overlaysHeader=()=>["dashboard","profiles","tools","network","dns","theme","about","edit"].includes(props.value);
+  const headerHeight=signal(0);
+  const chrome={
+    top:()=>overlaysHeader()?((headerHeight()||safeArea().top+60)+12):0,
+    bottom:()=>{
+      if(!wide()&&isTop(props.value))return preferences().floating?safeArea().bottom+78:0;
+      return safeArea().bottom;
+    },
+  };
+  const heading=()=> <View testID="header-chrome" style={{paddingTop:safeArea().top,pointerEvents:"box-none"}}
+      onLayout={({bounds})=>headerHeight.set(bounds.size.height)}>
+    {overlaysHeader()?<View class="absolute top-0 left-0 right-0" style={{bottom:-12,pointerEvents:"none",backdropFilter:"blur(8px)",backgroundImage:
+      `linear-gradient(180deg, ${palette().page}ed 0%, ${palette().page}d9 75%, ${palette().page}00 100%)`,
+      maskImage:"linear-gradient(180deg, black 0%, black 78%, transparent 100%)"}}/>:null}
+    <Header value={props.value}/>
+    {props.value === page() && failure() ? <View class="mx-3 mb-2 rounded-xl bg-[#ffddd9] dark:bg-[#522521] p-3 gap-2"><Text class="text-sm text-[#842820] dark:text-[#ffe2dd]">{failure()}</Text><Action label="重试" onPress={refresh}/></View> : null}
+    {props.value === page() && notice() ? <View class={inset + " mx-3 mb-2 px-3 py-2 " + line}><Text class={"text-sm flex-1 " + ink}>{notice()}</Text><Button onPress={() => notice.set("")}><Text class={accent}>关闭</Text></Button></View> : null}
+  </View>;
+  return <View class="flex-1 min-h-0 relative">
+    {!overlaysHeader()?heading():null}
+    <PageChrome.Provider value={chrome}>
+      <View class="flex-1 min-h-0">
+    {props.value === "dashboard" ? <Dashboard/> : props.value === "proxies" ? <Proxies/> : props.value === "profiles" ? <Profiles/> : props.value === "tools" ? <ToolsPage {...toolProps}/> : props.value === "connections" ? <RequestsPage {...requestProps}/> : props.value === "logs" ? <LogsPage {...requestProps} logs={()=>runtime().logs??[]} active={()=>page()==="logs"}/> : props.value === "rules" ? <RulesPage {...toolProps}/> : props.value === "edit" ? <Edit/> : props.value === "access" ? <AccessPage {...accessProps} active={()=>page()==="access"}/> : <ToolSettingsPage {...toolProps} value={props.value}/>}
+      </View>
+    </PageChrome.Provider>
+    {overlaysHeader()?<View class="absolute top-0 left-0 right-0" style={{pointerEvents:"box-none",zIndex:10}}>{heading()}</View>:null}
   </View>;
 }
-
-
 function App() {
   effect(() => {
-    if (loaded()) return;
-    loaded.set(true);
-    void refresh();
-    setInterval(() => {
-      if (!busy()) void refresh();
-    }, 3000);
+    untracked(() => { void refresh(); void restoreToolTheme(); void Storage.getItem("tab-animation").then(value=>{if(value==="slide"||value==="fade")tabAnimation.set(value);}); });
+    let ticks=0;
+    const timer = setInterval(() => {if(page()==="connections"||page()==="logs"||++ticks%3===0)void refresh();}, 1000);
+    const off = host.on("refresh", () => void refresh());
+    cleanup(() => { clearInterval(timer); off(); });
   });
-  const index = current();
-  const desktop = platform.desktop;
-  return <View class="flex-1 bg-[#f3f6fa] dark:bg-[#10151d]"> <Header /><View class={desktop ? "flex-1 flex-row min-h-0" : "flex-1 min-h-0"}>
-    <View class={desktop ? "flex w-[232px] bg-[#fbfcfe] dark:bg-[#151c25] border-r border-[#dfe5ec] dark:border-[#2c3948] p-4 gap-2" : "hidden"}>
-      <Text class="text-xs font-semibold text-[#94a3b8] dark:text-[#73859a] px-3 py-3">工作区</Text>
-      {pages.map((page, pageIndex) => <Button selected={index === pageIndex} class={"h-11 rounded-xl px-3 flex-row items-center gap-3 " + (index === pageIndex ? "bg-[#eaf2ff]" : "bg-[#fbfcfe] dark:bg-[#151c25]")} onPress={() => current.set(pageIndex)}>{PageGlyph(pageIndex, index === pageIndex)}<Text class={index === pageIndex ? "text-sm font-semibold text-[#1f6feb]" : "text-sm text-[#475569] dark:text-[#aebdce]"}>{page}</Text></Button>)}
-      <View class="flex-1" /><View class="rounded-xl bg-[#f0f3f7] p-3 gap-1"><Text class="text-xs font-semibold text-[#334155] dark:text-[#d4deea]">{status().profiles?.find((profile) => profile.active)?.name || "未选择配置"}</Text><Text class="text-xs text-[#94a3b8] dark:text-[#73859a]">{message()}</Text></View>
+  if (isAndroid) BackHandler.on("press", () => {
+    if (page() === "dashboard") return false;
+    if (isTop(page())) go("dashboard"); else back();
+    return true;
+  });
+  effect(()=>{
+    const dark=colorScheme()==="dark", background=palette().page;
+    if(isAndroid)void host.call("app.chrome",{dark,background}).catch(()=>{});
+  });
+  return <View class="flex-1 bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+    <View class={wide() ? "flex-1 min-h-0 flex-row" : "flex-1 min-h-0"}>{wide() ? <Nav/> : null}
+      <View class="flex-1 min-h-0 min-w-0 relative overflow-hidden" testID="page-stack">
+        <Each of={visited()} key={value => value}>
+          {value => <View testID={"page-"+value()} class="absolute inset-0"
+            accessibilityElementsHidden={value()!==page()} importantForAccessibility={value()===page()?"auto":"no-hide-descendants"}
+            style={{display:visibleLayers().includes(value())?"flex":"none",opacity:getPageMotion(value()).opacity,transform:[{translateX:getPageMotion(value()).offset},{scale:getPageMotion(value()).scale}],pointerEvents:value()===page()?"auto":"none",paddingBottom:!wide()&&isTop(value())&&!preferences().floating?safeArea().bottom+62:0,zIndex:visibleLayers().indexOf(value())}}>
+            <Screen value={value()}/>
+          </View>}
+        </Each>
+      </View>
+      {wide()?null:<Nav/>}
     </View>
-    <Scroll class="min-h-0 flex-1" contentStyle={{ padding: desktop ? 28 : 16, paddingBottom: desktop ? 28 : 24 }}>{current() === 0 ? <Overview /> : current() === 1 ? <Proxies /> : current() === 2 ? <Profiles /> : <Settings />}</Scroll>
-  </View>{desktop ? null : <TabBar items={mobileTabItems} selectedIndex={index} labelVisibility="visible" onChange={({ index: next }) => current.set(next)} style={{ height: 72, backgroundColor: "#fbfcfe", accentColor: "#2f6d54" }} />}</View>;
+  </View>;
 }
-
-host.on("refresh", () => refresh());
 mount(App);

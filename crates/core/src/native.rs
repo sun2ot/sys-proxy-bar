@@ -1,0 +1,594 @@
+use crate::{atomic_write, Engine};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
+    time::{Duration, Instant},
+};
+
+const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+
+pub(super) struct TrafficSample {
+    at: Instant,
+    upload: u64,
+    download: u64,
+    up: Option<u64>,
+    down: Option<u64>,
+}
+
+pub(crate) fn route_segment(name: &str) -> Result<String> {
+    ensure!(
+        !name.is_empty() && !matches!(name, "." | ".."),
+        "代理名称无效"
+    );
+    Ok(url::form_urlencoded::byte_serialize(name.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20"))
+}
+
+fn group_test_url(group: &Value) -> &str {
+    group["testUrl"]
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .unwrap_or(DEFAULT_TEST_URL)
+}
+
+fn node_delay(node: &Value, test_url: &str) -> Option<u64> {
+    node["extra"][test_url]["history"]
+        .as_array()
+        .and_then(|history| history.last())
+        .or_else(|| {
+            node["history"]
+                .as_array()
+                .and_then(|history| history.last())
+        })?["delay"]
+        .as_u64()
+}
+
+fn selectable(group: &Value) -> bool {
+    matches!(
+        group["type"].as_str(),
+        Some("Selector" | "URLTest" | "Fallback")
+    )
+}
+
+fn provider_node<'a>(
+    all: &'a serde_json::Map<String, Value>,
+    providers: &'a serde_json::Map<String, Value>,
+    group: &str,
+    name: &str,
+    config: Option<&serde_yaml::Value>,
+    candidates: &[(&'a str, &'a Value)],
+) -> Option<(Option<&'a str>, &'a Value)> {
+    if candidates.is_empty() {
+        return all.get(name).map(|node| (None, node));
+    }
+    if candidates.len() == 1 && !all.contains_key(name) {
+        return Some((Some(candidates[0].0), candidates[0].1));
+    }
+    let member = |provider: &'a Value| {
+        provider["proxies"]
+            .as_array()?
+            .iter()
+            .find(|node| node["name"] == name)
+    };
+    if let Some(node) = providers
+        .get(group)
+        .filter(|provider| provider["vehicleType"] == "Compatible")
+        .and_then(member)
+    {
+        return Some((None, node));
+    }
+    // Names can repeat across providers. Scope the lookup to the effective
+    // group's configured use list rather than testing an unrelated provider.
+    let definition = config
+        .and_then(|config| config["proxy-groups"].as_sequence())
+        .and_then(|groups| {
+            groups
+                .iter()
+                .find(|value| value["name"].as_str() == Some(group))
+        });
+    if definition.is_none() && group == "GLOBAL" {
+        return all.get(name).map(|node| (None, node));
+    }
+    let definition = definition?;
+    if definition["include-all"].as_bool() == Some(true)
+        || definition["include-all-providers"].as_bool() == Some(true)
+    {
+        return (candidates.len() == 1).then(|| (Some(candidates[0].0), candidates[0].1));
+    }
+    let used = definition["use"].as_sequence()?;
+    let mut matches = candidates
+        .iter()
+        .filter(|(provider, _)| used.iter().any(|value| value.as_str() == Some(*provider)));
+    let first = matches.next()?;
+    matches.next().is_none().then_some((Some(first.0), first.1))
+}
+
+fn provider_index(
+    providers: &serde_json::Map<String, Value>,
+) -> BTreeMap<&str, Vec<(&str, &Value)>> {
+    let mut index = BTreeMap::<&str, Vec<(&str, &Value)>>::new();
+    for (provider, value) in providers
+        .iter()
+        .filter(|(_, value)| value["vehicleType"] != "Compatible")
+    {
+        for node in value["proxies"].as_array().into_iter().flatten() {
+            if let Some(name) = node["name"].as_str() {
+                index
+                    .entry(name)
+                    .or_default()
+                    .push((provider.as_str(), node));
+            }
+        }
+    }
+    index
+}
+
+fn groups(proxies: &Value, providers: &Value, mode: &Value, yaml: &str) -> Result<Vec<Value>> {
+    let all = proxies["proxies"].as_object().context("无法读取策略组")?;
+    if mode == "direct" {
+        return Ok(Vec::new());
+    }
+    let provider_map = providers["providers"]
+        .as_object()
+        .context("无法读取代理提供者")?;
+    let provider_nodes = provider_index(provider_map);
+    let config: Option<serde_yaml::Value> = provider_nodes
+        .iter()
+        .any(|(name, nodes)| nodes.len() > 1 || all.contains_key(*name))
+        .then(|| serde_yaml::from_str(yaml).ok())
+        .flatten();
+    let mut result = Vec::new();
+    // Mihomo's reserved compatible provider preserves the YAML group order,
+    // even if a custom GLOBAL selector does not contain every named group.
+    let mut order = providers["providers"]["default"]["proxies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| node["name"].as_str())
+        .filter(|name| all.get(*name).is_some_and(|group| group["all"].is_array()))
+        .collect::<Vec<_>>();
+    for (name, group) in all {
+        if group["all"].is_array() && !order.contains(&name.as_str()) {
+            order.push(name);
+        }
+    }
+    for name in order {
+        let Some(group) = all.get(name) else {
+            continue;
+        };
+        if mode == "global" && name != "GLOBAL"
+            || mode == "rule" && (name == "GLOBAL" || group["hidden"] == true)
+        {
+            continue;
+        }
+        let Some(members) = group["all"].as_array() else {
+            continue;
+        };
+        let test_url = group_test_url(group);
+        let mut seen = BTreeSet::new();
+        let nodes = members
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| seen.insert(*name))
+            .map(|name| {
+                let node = provider_node(
+                    all,
+                    provider_map,
+                    group["name"].as_str().unwrap_or(""),
+                    name,
+                    config.as_ref(),
+                    provider_nodes
+                        .get(name)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                );
+                json!({
+                    "name": name,
+                    "type": node.and_then(|(_,node)| node["type"].as_str()),
+                    "delay": node.and_then(|(_,node)| node_delay(node, test_url)),
+                    "alive": node.and_then(|(_,node)| node["alive"].as_bool()),
+                    "provider": node.and_then(|(provider,_)|provider),
+                    "now": node.and_then(|(_,node)| node["now"].as_str()),
+                })
+            })
+            .collect::<Vec<_>>();
+        result.push(json!({
+            "name": name, "type": group["type"], "now": group["now"],
+            "all": nodes, "hidden": group["hidden"], "testUrl": test_url,
+            "fixed":group["fixed"], "icon":group["icon"], "selectable":selectable(group),
+        }));
+    }
+    Ok(result)
+}
+
+impl Engine {
+    fn core_json(&self, route: &str) -> Result<Value> {
+        Ok(self.api("GET", route).call()?.into_json()?)
+    }
+
+    fn runtime_logs(&self) -> Result<Vec<Value>> {
+        let mut file = match File::open(self.dir.join("mihomo.log")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) => return Err(error.into()),
+        };
+        let offset = file.metadata()?.len().saturating_sub(65_536);
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(65_536).read_to_end(&mut bytes)?;
+        let content = String::from_utf8_lossy(&bytes);
+        let lines = content
+            .lines()
+            .skip(usize::from(offset != 0))
+            .collect::<Vec<_>>();
+        Ok(lines[lines.len().saturating_sub(200)..]
+            .iter()
+            .map(|line| {
+                let level = ["error", "warning", "debug", "info"]
+                    .into_iter()
+                    .find(|level| line.contains(&format!("level={level}")));
+                json!({"text":line,"type":level})
+            })
+            .collect())
+    }
+
+    fn traffic(&mut self, connections: &Value) -> Result<Value> {
+        let upload = connections["uploadTotal"].as_u64().context("上传量无效")?;
+        let download = connections["downloadTotal"]
+            .as_u64()
+            .context("下载量无效")?;
+        let now = Instant::now();
+        let (up, down) = match &self.traffic_sample {
+            Some(previous) if upload >= previous.upload && download >= previous.download => {
+                let seconds = now.duration_since(previous.at).as_secs_f64();
+                if seconds < 0.25 {
+                    return Ok(json!({"up":previous.up,"down":previous.down,
+                        "uploadTotal":upload,"downloadTotal":download}));
+                }
+                (
+                    Some(((upload - previous.upload) as f64 / seconds).round() as u64),
+                    Some(((download - previous.download) as f64 / seconds).round() as u64),
+                )
+            }
+            _ => (None, None),
+        };
+        self.traffic_sample = Some(TrafficSample {
+            at: now,
+            upload,
+            download,
+            up,
+            down,
+        });
+        Ok(json!({"up":up,"down":down,"uploadTotal":upload,"downloadTotal":download}))
+    }
+
+    fn native_runtime(&mut self) -> Result<Value> {
+        let logs = self.runtime_logs()?;
+        if !self.running() {
+            self.traffic_sample = None;
+            if self.configured() && self.preview_error.is_none() {
+                if let Err(error) = self.ensure_preview() {
+                    self.preview_error = Some(format!("{error:#}"));
+                }
+            }
+            let (proxies, mode, rules, version) = if self.preview && self.core_alive() {
+                let configs = self.core_json("/configs")?;
+                (
+                    groups(
+                        &self.core_json("/proxies")?,
+                        &self.core_json("/providers/proxies")?,
+                        &configs["mode"],
+                        self.active_yaml(),
+                    )?,
+                    configs["mode"].clone(),
+                    self.core_json("/rules")?["rules"].clone(),
+                    self.core_json("/version")?["version"].clone(),
+                )
+            } else {
+                (
+                    Vec::new(),
+                    json!(self.mode_override.as_deref().unwrap_or("rule")),
+                    json!([]),
+                    Value::Null,
+                )
+            };
+            return Ok(
+                json!({"proxies":proxies,"connections":[],"rules":rules,"logs":logs,
+                "traffic":{"up":null,"down":null,"uploadTotal":null,"downloadTotal":null},
+                "mode":mode,"version":version,"uptimeSeconds":null,"memory":null,
+                "proxyError":self.preview_error}),
+            );
+        }
+        let proxies = self.core_json("/proxies")?;
+        let providers = self.core_json("/providers/proxies")?;
+        let configs = self.core_json("/configs")?;
+        let connections = self.core_json("/connections")?;
+        let rules = self.core_json("/rules")?;
+        let version = self.core_json("/version")?;
+        let traffic = self.traffic(&connections)?;
+        Ok(json!({
+            "proxies":groups(&proxies,&providers,&configs["mode"], self.active_yaml())?,
+            "connections":connections["connections"].as_array().cloned().unwrap_or_default(),
+            "traffic":traffic, "mode":configs["mode"], "rules": rules["rules"],
+            "logs":logs,"version":version["version"],"memory":connections["memory"],
+            "uptimeSeconds": self.started_at.map(|start|start.elapsed().as_secs()),
+        }))
+    }
+
+    fn native_snapshot(&mut self) -> Result<Value> {
+        Ok(json!({"status":self.status(),"runtime":self.native_runtime()?}))
+    }
+
+    /// Commands shared by the in-process native host and authenticated loopback UI.
+    /// Platform-owned VPN authorization, TUN descriptors and system proxy are not
+    /// controlled here.
+    pub fn native_command(&mut self, command: &str, params: Value) -> Result<Value> {
+        match command {
+            #[cfg(windows)]
+            "network-loopback-read" => return crate::network::loopback_status(),
+            #[cfg(windows)]
+            "network-loopback-change" => return crate::network::loopback_change(params),
+            "network-read" => return self.network_read(),
+            "dns-read" => return self.dns_read(),
+            "dns-save" => return self.dns_save(params),
+            "network-save" => return self.network_save(params),
+            "log-level-read" => return self.log_level_read(),
+            "log-level-save" => return self.log_level_save(params),
+            "rules-read" => return self.rules_read(),
+            "rules-save" => return self.rules_save(params),
+            "rules-provider-update" => {
+                return self.rules_provider_update(Some(
+                    params["name"].as_str().context("缺少规则集名称")?,
+                ))
+            }
+            "rules-providers-update" => return self.rules_provider_update(None),
+            "exit-ip" => return self.exit_ip(params["allowDirect"].as_bool().unwrap_or(false)),
+            "snapshot" => return self.native_snapshot(),
+            "runtime" => return self.native_runtime(),
+            "proxy-prepare" => {
+                self.preview_error = None;
+                self.ensure_preview()?;
+                return self.native_runtime();
+            }
+            "start" => {
+                if !self.running() {
+                    self.start()?;
+                }
+                return self.native_snapshot();
+            }
+            "stop" => {
+                ensure!(!self.tun, "请先断开 VPN/TUN");
+                self.stop();
+                return self.native_snapshot();
+            }
+            "state" | "health" | "profile-create" | "profile-read" | "profile-save"
+            | "profile-activate" | "profile-delete" | "profile-refresh" | "profile-meta-save"
+            | "profile-tool-read" | "profile-tool-save" | "profile-reorder" => {
+                return self.action(command, params);
+            }
+            _ => (),
+        }
+        if matches!(
+            command,
+            "mode-set" | "proxy-select" | "proxy-unfix" | "proxy-delay" | "proxy-node-delay"
+        ) {
+            self.ensure_preview()?;
+        } else {
+            ensure!(self.running(), "Mihomo 未运行");
+        }
+        match command {
+            "mode-set" => {
+                let mode = params["mode"].as_str().context("缺少代理模式")?;
+                ensure!(matches!(mode, "rule" | "global" | "direct"), "代理模式无效");
+                let path = self.dir.join(if self.preview {
+                    "preview.yaml"
+                } else {
+                    "runtime.yaml"
+                });
+                let mut yaml: serde_yaml::Mapping = serde_yaml::from_slice(&fs::read(&path)?)?;
+                let previous = self.core_json("/configs")?;
+                if previous["mode"] == mode {
+                    return self.native_runtime();
+                }
+                yaml.insert("mode".into(), mode.into());
+                let rendered = serde_yaml::to_string(&yaml)?;
+                match self
+                    .api("PATCH", "/configs")
+                    .send_json(json!({"mode":mode}))
+                {
+                    Ok(_) => (),
+                    // The Android CMFA build runs in embed mode, which deliberately
+                    // omits PATCH/PUT /configs. Keep the original inherited VPN fd.
+                    Err(ureq::Error::Status(405, _)) => {
+                        self.restart_for_mode(mode, &path)?;
+                        return self.native_runtime();
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                if let Err(error) = atomic_write(&path, rendered.as_bytes()) {
+                    self.api("PATCH", "/configs")
+                        .send_json(json!({"mode":previous["mode"]}))
+                        .context(format!("保存运行模式失败且恢复失败：{error:#}"))?;
+                    return Err(error);
+                }
+                self.mode_override = Some(mode.to_owned());
+            }
+            "proxy-select" => {
+                let group = route_segment(params["group"].as_str().context("缺少策略组")?)?;
+                let name = params["name"].as_str().context("缺少节点名称")?;
+                let info = self.core_json(&format!("/group/{group}"))?;
+                ensure!(selectable(&info), "此策略组自动选择节点，不支持手动指定");
+                ensure!(
+                    info["all"]
+                        .as_array()
+                        .is_some_and(|nodes| nodes.iter().any(|node| node == name)),
+                    "该节点不属于此策略组"
+                );
+                self.api("PUT", &format!("/proxies/{group}"))
+                    .send_json(json!({"name":name}))?;
+            }
+            "proxy-unfix" => {
+                let group = route_segment(params["group"].as_str().context("缺少策略组")?)?;
+                let info = self.core_json(&format!("/group/{group}"))?;
+                ensure!(
+                    matches!(info["type"].as_str(), Some("URLTest" | "Fallback")),
+                    "此策略组不支持取消固定节点"
+                );
+                self.api("DELETE", &format!("/proxies/{group}")).call()?;
+            }
+            "proxy-delay" => {
+                let name = params["group"].as_str().context("缺少策略组")?;
+                let group = route_segment(name)?;
+                let info = self.core_json(&format!("/group/{group}"))?;
+                let test_url = params["url"]
+                    .as_str()
+                    .unwrap_or_else(|| group_test_url(&info));
+                let parsed = url::Url::parse(test_url).context("测速地址无效")?;
+                ensure!(
+                    matches!(parsed.scheme(), "https" | "http") && parsed.has_host(),
+                    "测速地址无效"
+                );
+                let delays: Value = self
+                    .api("GET", &format!("/group/{group}/delay"))
+                    .query("url", test_url)
+                    .query("timeout", "5000")
+                    .timeout(Duration::from_secs(8))
+                    .call()?
+                    .into_json()?;
+                let mut runtime = self.native_runtime()?;
+                if let Some(groups) = runtime["proxies"].as_array_mut() {
+                    if let Some(tested) = groups.iter_mut().find(|group| group["name"] == name) {
+                        if let Some(nodes) = tested["all"].as_array_mut() {
+                            for node in nodes {
+                                let delay = node["name"]
+                                    .as_str()
+                                    .and_then(|name| delays.get(name))
+                                    .cloned();
+                                node["delay"] = delay.unwrap_or(json!(0));
+                            }
+                        }
+                    }
+                }
+                return Ok(runtime);
+            }
+            "proxy-node-delay" => {
+                let group_name = params["group"].as_str().context("缺少策略组")?;
+                let name = params["name"].as_str().context("缺少节点名称")?;
+                let group = route_segment(group_name)?;
+                let node = route_segment(name)?;
+                let info = self.core_json(&format!("/group/{group}"))?;
+                ensure!(
+                    info["all"]
+                        .as_array()
+                        .is_some_and(|nodes| nodes.iter().any(|item| item == name)),
+                    "该节点不属于此策略组"
+                );
+                let proxies = self.core_json("/proxies")?;
+                let providers = self.core_json("/providers/proxies")?;
+                let all = proxies["proxies"].as_object().context("无法读取节点")?;
+                let provider_map = providers["providers"]
+                    .as_object()
+                    .context("无法读取代理提供者")?;
+                let index = provider_index(provider_map);
+                let config: Option<serde_yaml::Value> =
+                    serde_yaml::from_str(self.active_yaml()).ok();
+                let (provider, _) = provider_node(
+                    all,
+                    provider_map,
+                    group_name,
+                    name,
+                    config.as_ref(),
+                    index.get(name).map(Vec::as_slice).unwrap_or_default(),
+                )
+                .context("此节点的提供者无法唯一识别")?;
+                let route = match provider {
+                    Some(provider) => format!(
+                        "/providers/proxies/{}/{node}/healthcheck",
+                        route_segment(provider)?
+                    ),
+                    None => format!("/proxies/{node}/delay"),
+                };
+                let test_url = params["url"]
+                    .as_str()
+                    .unwrap_or_else(|| group_test_url(&info));
+                let parsed = url::Url::parse(test_url).context("测速地址无效")?;
+                ensure!(
+                    matches!(parsed.scheme(), "https" | "http") && parsed.has_host(),
+                    "测速地址无效"
+                );
+                let delay = match self
+                    .api("GET", &route)
+                    .query("url", test_url)
+                    .query("timeout", "5000")
+                    .timeout(Duration::from_secs(8))
+                    .call()
+                {
+                    Ok(response) => {
+                        let result: Value = response.into_json()?;
+                        result["delay"]
+                            .as_u64()
+                            .filter(|delay| *delay > 0 && *delay <= u16::MAX.into())
+                            .context("测速响应无效")?
+                    }
+                    Err(ureq::Error::Status(503 | 504, _)) => 0,
+                    Err(error) => return Err(error.into()),
+                };
+                let mut runtime = self.native_runtime()?;
+                if let Some(group) = runtime["proxies"]
+                    .as_array_mut()
+                    .and_then(|groups| groups.iter_mut().find(|group| group["name"] == group_name))
+                {
+                    if let Some(node) = group["all"]
+                        .as_array_mut()
+                        .and_then(|nodes| nodes.iter_mut().find(|node| node["name"] == name))
+                    {
+                        node["delay"] = json!(delay);
+                    }
+                }
+                return Ok(runtime);
+            }
+            "connection-close" => {
+                let id = route_segment(params["id"].as_str().context("缺少连接标识")?)?;
+                self.api("DELETE", &format!("/connections/{id}")).call()?;
+            }
+            "connections-close" => {
+                self.api("DELETE", "/connections").call()?;
+            }
+            _ => anyhow::bail!("未知客户端操作"),
+        }
+        self.native_runtime()
+    }
+
+    fn restart_for_mode(&mut self, mode: &str, path: &std::path::Path) -> Result<()> {
+        let previous = fs::read(path)?;
+        let preview = self.preview;
+        let candidate = if preview {
+            self.prepare_preview(Some(mode))?
+        } else {
+            self.prepare(self.active_yaml(), self.port, Some(mode))?
+        };
+        candidate.persist(path)?;
+        self.stop();
+        let applied = (|| {
+            self.launch_core(preview)?;
+            ensure!(
+                self.core_json("/configs")?["mode"] == mode,
+                "Mihomo 未应用代理模式"
+            );
+            Ok(())
+        })();
+        if let Err(error) = applied {
+            self.stop();
+            let restored = atomic_write(path, &previous).and_then(|_| self.launch_core(preview));
+            restored.context(format!("切换代理模式失败，恢复原模式也失败：{error:#}"))?;
+            return Err(error);
+        }
+        self.mode_override = Some(mode.to_owned());
+        self.start_error = None;
+        Ok(())
+    }
+}

@@ -13,6 +13,8 @@ struct Settings {
     flags: u32,
     server: String,
     bypass: String,
+    #[serde(default)]
+    autoconfig: String,
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -32,11 +34,12 @@ fn options(values: &mut [INTERNET_PER_CONN_OPTIONW]) -> INTERNET_PER_CONN_OPTION
         pOptions: values.as_mut_ptr(),
     }
 }
-fn entries() -> [INTERNET_PER_CONN_OPTIONW; 3] {
+fn entries() -> [INTERNET_PER_CONN_OPTIONW; 4] {
     [
         INTERNET_PER_CONN_FLAGS,
         INTERNET_PER_CONN_PROXY_SERVER,
         INTERNET_PER_CONN_PROXY_BYPASS,
+        INTERNET_PER_CONN_AUTOCONFIG_URL,
     ]
     .map(|option| INTERNET_PER_CONN_OPTIONW {
         dwOption: option,
@@ -76,6 +79,7 @@ impl Settings {
                 flags: entries[0].Value.dwValue,
                 server: string(1),
                 bypass: string(2),
+                autoconfig: string(3),
             })
         }
     }
@@ -83,9 +87,11 @@ impl Settings {
         let mut entries = entries();
         let mut server = wide(&self.server);
         let mut bypass = wide(&self.bypass);
+        let mut autoconfig = wide(&self.autoconfig);
         entries[0].Value.dwValue = self.flags;
         entries[1].Value.pszValue = server.as_mut_ptr();
         entries[2].Value.pszValue = bypass.as_mut_ptr();
+        entries[3].Value.pszValue = autoconfig.as_mut_ptr();
         let mut list = options(&mut entries);
         unsafe {
             ensure!(
@@ -128,13 +134,29 @@ impl Proxy {
         fs::remove_file(&self.0)?;
         Ok(())
     }
+    #[cfg(test)]
     pub fn enable(&self, port: u16) -> Result<()> {
+        self.enable_with_network(port, &relay_core::NetworkSettings::default(), None)
+    }
+
+    pub fn enable_with_network(
+        &self,
+        port: u16,
+        settings: &relay_core::NetworkSettings,
+        pac: Option<&str>,
+    ) -> Result<()> {
         let saved = Snapshot {
             before: Settings::read()?,
             applied: Settings {
-                flags: PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY,
+                flags: PROXY_TYPE_DIRECT
+                    | if pac.is_some() {
+                        PROXY_TYPE_AUTO_PROXY_URL
+                    } else {
+                        PROXY_TYPE_PROXY
+                    },
                 server: format!("127.0.0.1:{port}"),
-                bypass: "localhost;127.*;[::1];<local>".into(),
+                bypass: settings.bypass_domain.join(";"),
+                autoconfig: pac.unwrap_or_default().into(),
             },
         };
         relay_core::atomic_write(&self.0, &serde_json::to_vec(&saved)?)?;

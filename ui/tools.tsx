@@ -1,0 +1,87 @@
+import { Canvas, platform, Scroll, Text, View } from "nsh";
+import { palette, preferences } from "./theme";
+import { AppearancePage } from "./appearance";
+import { NetworkPage, openNetwork } from "./network";
+import { Button } from "nsh/base";
+import { DnsPage, openDns } from "./dns";
+import { openRules } from "./rules";
+import { pagePadding } from "./chrome";
+import type { JSX } from "nsh/jsx-runtime";
+
+export type ToolPage = "tools" | "network" | "dns" | "theme" | "about";
+type Destination = ToolPage | "connections" | "logs" | "rules";
+type Animation = "fade" | "slide";
+export type ToolProps = {
+  go:(page:Destination)=>void;
+  busy:()=>boolean;
+  running:()=>boolean;
+  mode:()=>string|undefined;
+  vpnConnected:()=>boolean;
+  systemProxy:()=>boolean;
+  tun:()=>boolean;
+  port:()=>number|undefined;
+  version:()=>string|undefined;
+  animation:()=>Animation;
+  setAnimation:(value:Animation)=>void;
+  mutate:(name:string,params?:Record<string,unknown>,success?:string)=>Promise<unknown>;
+  toggleVpn:()=>void;
+  toggleDesktop:(kind:"proxy"|"tun")=>void;
+  appRouting:()=>void;
+  command:<T>(name:string,params?:Record<string,unknown>)=>Promise<T>;
+  run:<T>(work:()=>Promise<T>,success?:string)=>Promise<T|undefined>;
+};
+
+const ink="text-foreground";
+const subtle="text-muted-foreground";
+const accent="text-primary";
+const surface="bg-card";
+const fill="bg-primary";
+const fillInk="text-primary-foreground";
+const row="flex-row items-center min-h-[58px] px-4 gap-3";
+const section="rounded-[26px] corner-squircle overflow-hidden "+surface;
+const content="px-3 pb-6 gap-4";
+const isAndroid=platform.os==="android";
+
+function Icon(props:{name:string}) {
+  return <Canvas style={{width:23,height:23}} draw={(cx,size)=>{
+    cx.scale(size.width/24,size.height/24);cx.strokeStyle=props.name==="chevron"?palette().muted:preferences().filledIcons?palette().onPrimary:palette().muted;
+    cx.fillStyle=cx.strokeStyle;cx.lineWidth=1.75;cx.lineCap="round";cx.lineJoin="round";
+    const path=(points:number[][])=>{cx.beginPath();points.forEach((p,i)=>i?cx.lineTo(p[0],p[1]):cx.moveTo(p[0],p[1]));cx.stroke();};
+    const circle=(x:number,y:number,r:number)=>{cx.beginPath();cx.arc(x,y,r,0,Math.PI*2);cx.stroke();};
+    switch(props.name){
+      case "network":circle(12,12,9);path([[3,12],[21,12]]);cx.beginPath();cx.ellipse(12,12,4,9,0,0,Math.PI*2);cx.stroke();break;
+      case "dns":for(const y of [3,12]){cx.beginPath();cx.roundRect(3,y,18,8,2);cx.stroke();circle(7,y+4,1);}break;
+      case "access":for(const x of [4,14])for(const y of [4,14]){cx.beginPath();cx.roundRect(x,y,6,6,1);cx.stroke();}break;
+      case "theme":circle(12,12,8);path([[12,4],[12,20]]);cx.beginPath();cx.arc(12,12,7,-Math.PI/2,Math.PI/2);cx.closePath();cx.fill();break;
+      case "connections":circle(12,4,2);circle(4,19,2);circle(20,19,2);path([[11,6],[5,17]]);path([[13,6],[19,17]]);path([[6,19],[18,19]]);break;
+      case "rules":path([[5,3],[19,3],[19,21],[5,21],[5,3]]);for(const y of [8,12,16])path([[8,y],[16,y]]);break;
+      case "logs":for(const y of [6,12,18]){circle(4,y,0.5);path([[8,y],[20,y]]);}break;
+      case "about":circle(12,12,9);circle(12,7,0.7);path([[12,11],[12,16]]);break;
+      default:path([[9,6],[15,12],[9,18]]);break;
+    }
+  }}/>;
+}
+function Section(props:{title?:string;children:JSX.Element}) {
+  return <View class="gap-2">{props.title?<Text class={"px-4 text-xs font-semibold "+accent}>{props.title}</Text>:null}<View class={section}>{props.children}</View></View>;
+}
+function Entry(props:{label:string;icon?:string;value?:string;action:()=>void;disabled?:boolean}) {
+  return <Button accessibilityLabel={props.label} class={row+" active:bg-muted transition-colors duration-200 motion-reduce:transition-none"} disabled={props.disabled} onPress={props.action}>
+    {props.icon?<View class={"w-9 h-9 items-center justify-center rounded-[10px] "+(preferences().filledIcons?"bg-primary":"")}><Icon name={props.icon}/></View>:null}<Text class={"flex-1 text-base "+ink}>{props.label}</Text>
+    {props.value?<Text class={"text-sm "+subtle}>{props.value}</Text>:null}<Icon name="chevron"/>
+  </Button>;
+}
+function Info(props:{label:string;value:string}) {return <View class={row}><Text class={"flex-1 text-base "+ink}>{props.label}</Text><Text class={"text-sm "+subtle}>{props.value}</Text></View>;}
+export function ToolsPage(props:ToolProps) {
+  return <Scroll class="flex-1 min-h-0" contentClass={content} contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
+    <Section><Entry icon="connections" label="请求" action={()=>props.go("connections")}/><Entry icon="rules" label="规则" action={()=>void openRules(props)}/><Entry icon="logs" label="日志" action={()=>props.go("logs")}/></Section>
+    <Section title="核心"><Entry icon="network" label="网络" action={()=>void openNetwork(props)}/><Entry icon="dns" label="DNS" action={()=>void openDns(props)}/>{isAndroid?<Entry icon="access" label="访问控制" action={props.appRouting}/>:null}</Section>
+    <Section title="设置"><Entry icon="theme" label="主题" action={()=>props.go("theme")}/></Section>
+    <Section title="其他"><Entry icon="about" label="关于" action={()=>props.go("about")}/></Section>
+  </Scroll>;
+}
+export function ToolSettingsPage(props:ToolProps&{value:Exclude<ToolPage,"tools">}) {
+  if(props.value==="network")return <NetworkPage {...props}/>;
+  if(props.value==="dns")return <DnsPage {...props}/>;
+  if(props.value==="theme")return <AppearancePage animation={props.animation} setAnimation={props.setAnimation} desktop={platform.desktop}/>;
+  return <Scroll class="flex-1 min-h-0" contentClass={content} contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}><View class="items-center py-8 gap-3"><View class={"w-20 h-20 rounded-[26px] items-center justify-center "+fill}><Text class={"text-4xl font-bold "+fillInk}>R</Text></View><Text class={"text-2xl font-semibold "+ink}>Relay</Text></View><Section><Info label="代理核心" value="Mihomo"/><Info label="核心版本" value={props.version()??"—"}/><Info label="界面" value="Native Shell"/></Section></Scroll>;
+}

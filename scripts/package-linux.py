@@ -40,8 +40,15 @@ def main():
     binary = args.binary.read_bytes()
     if binary[:4] != b"\x7fELF" or binary[4:6] != b"\x02\x01" or binary[18:20] != b"\x3e\x00":
         raise ValueError("relay-linux 必须为 Linux amd64 ELF")
+    ui_binary = (components / "relay-native-ui").read_bytes()
+    if ui_binary[:4] != b"\x7fELF" or ui_binary[4:6] != b"\x02\x01" or ui_binary[18:20] != b"\x3e\x00":
+        raise ValueError("relay-native-ui 必须为 Linux amd64 ELF")
     files = [
         ("usr/lib/relay/relay-linux", binary, 0o755),
+        ("usr/lib/relay/relay-native-ui", ui_binary, 0o755),
+        ("usr/share/doc/relay/nsh-LICENSE-APACHE.txt", (root / "notices/nsh-LICENSE-APACHE.txt").read_bytes(), 0o644),
+        ("usr/share/doc/relay/circle-flags-LICENSE.txt", (root / "notices/circle-flags-LICENSE.txt").read_bytes(), 0o644),
+        ("usr/share/doc/relay/material-color-utilities-LICENSE.txt", (root / "notices/material-color-utilities-LICENSE.txt").read_bytes(), 0o644),
         ("usr/lib/relay/mihomo", (components / "mihomo").read_bytes(), 0o755),
         ("usr/bin/relay", (package / "relay").read_text(encoding="utf-8").encode(), 0o755),
         ("usr/lib/relay/relay-helper", (package / "relay-helper").read_text(encoding="utf-8").encode(), 0o755),
@@ -62,28 +69,35 @@ def main():
         ("usr/share/doc/relay/README.md", (root / "README.md").read_bytes(), 0o644),
         (
             "usr/share/doc/relay/copyright",
-            b"Relay: GPL-3.0-only; Mihomo: GPL-3.0; zashboard: MIT.\n"
+            b"Relay: GPL-3.0-only; Mihomo: GPL-3.0; zashboard: MIT; NSH and Material Color Utilities: Apache-2.0.\n"
             b"Relay license: /usr/share/doc/relay/LICENSE\n"
-            b"zashboard license: /usr/share/doc/relay/zashboard-LICENSE.txt\n",
+            b"zashboard license: /usr/share/doc/relay/zashboard-LICENSE.txt\n"
+            b"NSH license: /usr/share/doc/relay/nsh-LICENSE-APACHE.txt\n"
+            b"Material Color Utilities license: /usr/share/doc/relay/material-color-utilities-LICENSE.txt\n",
             0o644,
         ),
     ]
     for path in sorted((components / "ui").rglob("*")):
         if path.is_file():
             files.append(("usr/share/relay/ui/" + path.relative_to(components / "ui").as_posix(), path.read_bytes(), 0o644))
+    if not (components / "nsh/bundle.nshc").is_file():
+        raise ValueError("发行包缺少 NSH 界面")
+    for path in sorted((components / "nsh").rglob("*")):
+        if path.is_file():
+            files.append(("usr/lib/relay/nsh/" + path.relative_to(components / "nsh").as_posix(), path.read_bytes(), 0o644))
     if not (components / "ui/index.html").is_file():
         raise ValueError("发行包缺少 zashboard")
     control = (
         f"Package: relay\nVersion: {version}\nArchitecture: amd64\n"
         "Maintainer: Relay maintainers <relay@localhost>\n"
         "Section: net\nPriority: optional\n"
-        "Depends: libc6 (>= 2.35), libcap2-bin, "
+        "Depends: libc6 (>= 2.35), libcap2-bin, libgtk-4-1 (>= 4.14), "
         "pkexec, polkit-kde-agent-1, python3 (>= 3.11), ca-certificates, "
         "kdialog, libkf6config-bin, libglib2.0-bin, gsettings-desktop-schemas, "
         "dbus-bin, xdg-utils, systemd, util-linux\n"
         f"Installed-Size: {(sum(len(content) for _, content, _ in files) + 1023) // 1024}\n"
         "Description: Relay proxy client for Kubuntu 26.04 LTS\n"
-        " Native Plasma tray with Mihomo, zashboard and shared Relay settings.\n"
+        " Native NSH interface and Plasma tray with Mihomo and zashboard.\n"
     ).encode()
     controls = [
         ("control", control, 0o644),

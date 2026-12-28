@@ -1,7 +1,5 @@
 #![cfg(any(windows, target_os = "linux"))]
-#[cfg(windows)]
-use anyhow::Context;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use relay_core::{install_ui, serve, Engine};
 use serde_json::{json, Value};
 use std::{
@@ -276,6 +274,306 @@ fn real_subscription_panel_and_proxy_rollback() -> Result<()> {
     assert_eq!(api("health", json!({}))?["running"], true);
     shared.lock().unwrap().stop();
     assert_eq!(api("health", json!({}))?["running"], false);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the packaged desktop core"]
+fn native_commands_use_real_mihomo() -> Result<()> {
+    use std::io::Read;
+    let (platform, executable) = if cfg!(windows) {
+        ("windows", "mihomo.exe")
+    } else {
+        ("linux", "mihomo")
+    };
+    let embed_binary = std::env::var_os("RELAY_TEST_EMBED_CORE");
+    let binary = embed_binary
+        .as_ref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../build/components/{platform}/{executable}"))
+        })
+        .canonicalize()?;
+    let data = tempfile::tempdir()?;
+    let mut engine = Engine::open(data.path().to_owned(), binary)?;
+    engine.start()?;
+    if embed_binary.is_some() {
+        let panel = engine.panel();
+        let (base, query) = panel.split_once("/ui/#/setup?").unwrap();
+        let secret = query
+            .split('&')
+            .find_map(|value| value.strip_prefix("secret="))
+            .unwrap();
+        assert!(matches!(
+            ureq::request("PATCH", &format!("{base}/configs"))
+                .set("Authorization", &format!("Bearer {secret}"))
+                .send_json(json!({"mode":"global"})),
+            Err(ureq::Error::Status(405, _))
+        ));
+    }
+    let shared = Arc::new(Mutex::new(engine));
+    let url = serve(shared.clone())?;
+    let native = |command, params| {
+        request(
+            &url,
+            "native-command",
+            json!({"command":command,"params":params}),
+        )
+    };
+    let (base, _) = url.split_once('#').unwrap();
+    assert!(ureq::post(&format!("{base}api/native-command"))
+        .send_json(json!({"command":"snapshot","params":{}}))
+        .is_err());
+    assert_eq!(native("snapshot", json!({}))?["status"]["running"], true);
+    assert!(native("sync-settings", json!({})).is_err());
+    let group = "测试组 / #+";
+    let other = "A independent";
+    let nested = "AI 服务";
+    let provided = "油管视频";
+    let reject_provider = "🚀节点选择";
+    let provider_node = "共享/节点 #+";
+    let mut config = json!({"mode":"rule", "profile":{"store-selected":false}, "proxy-providers":{
+        "provider A":{"type":"inline","payload":[{"name":provider_node,"type":"direct"}]},
+        "provider B":{"type":"inline","payload":[{"name":provider_node,"type":"reject"}]}}, "proxy-groups":[
+        {"name":group,"type":"select","proxies":["DIRECT","REJECT"]},
+        {"name":other,"type":"select","proxies":["DIRECT","REJECT"]},
+        {"name":nested,"type":"select","proxies":[group,other]},
+        {"name":provided,"type":"select","use":["provider A"]},
+        {"name":reject_provider,"type":"select","use":["provider B"]},
+        {"name":"Hidden","type":"select","hidden":true,"proxies":["DIRECT"]}],
+        "rules":[format!("DOMAIN,localhost,{other}"),format!("MATCH,{group}")]});
+    let mut expected_order = vec![
+        group.to_owned(),
+        other.to_owned(),
+        nested.to_owned(),
+        provided.to_owned(),
+        reject_provider.to_owned(),
+    ];
+    for i in 0..25 {
+        let name = format!("策略组 {i:02}");
+        config["proxy-groups"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":name,"type":"select","proxies":["DIRECT","REJECT"]}));
+        expected_order.push(name);
+    }
+    let yaml = serde_yaml::to_string(&config)?;
+    let created = native(
+        "profile-create",
+        json!({"name":"Native test","source":"local","yaml":yaml}),
+    )?;
+    let id = &created["profiles"][0]["id"];
+    assert_eq!(
+        native("profile-activate", json!({"id":id}))?["running"],
+        true
+    );
+    let read = native("profile-read", json!({"id":id}))?;
+    assert_eq!(read["yaml"], yaml);
+    let group_info = |runtime: &Value| -> Value {
+        runtime["proxies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == group)
+            .unwrap()
+            .clone()
+    };
+    let runtime = native("runtime", json!({}))?;
+    assert_eq!(
+        runtime["proxies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        expected_order
+    );
+    assert_eq!(runtime["proxies"][2]["all"][0]["name"], group);
+    assert_eq!(runtime["proxies"][3]["all"][0]["provider"], "provider A");
+    assert_eq!(runtime["proxies"][4]["all"][0]["provider"], "provider B");
+    assert_eq!(runtime["proxies"][1]["all"][1]["name"], "REJECT");
+    assert_eq!(runtime["proxies"][1]["selectable"], true);
+    assert!(runtime["version"].is_string());
+    assert_eq!(runtime["mode"], "rule");
+    assert!(!runtime["rules"].as_array().unwrap().is_empty());
+    assert_eq!(group_info(&runtime)["all"][0]["name"], "DIRECT");
+    assert_eq!(
+        group_info(&native(
+            "proxy-select",
+            json!({"group":group,"name":"REJECT"})
+        )?)["now"],
+        "REJECT"
+    );
+    assert_eq!(
+        group_info(&native(
+            "proxy-select",
+            json!({"group":group,"name":"DIRECT"})
+        )?)["now"],
+        "DIRECT"
+    );
+    let selected = native("proxy-select", json!({"group":other,"name":"DIRECT"}))?;
+    assert_eq!(selected["proxies"][1]["now"], "DIRECT");
+    assert_eq!(group_info(&selected)["now"], "DIRECT");
+    let selected = native("proxy-select", json!({"group":other,"name":"REJECT"}))?;
+    assert_eq!(selected["proxies"][1]["now"], "REJECT");
+    assert_eq!(group_info(&selected)["now"], "DIRECT");
+    assert!(native("proxy-select", json!({"group":other,"name":group})).is_err());
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = server.server_addr().to_string();
+    let (done, stop) = std::sync::mpsc::channel();
+    let website = thread::spawn(move || {
+        while matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+            if let Some(req) = server.recv_timeout(Duration::from_millis(50)).unwrap() {
+                if req.method() == &tiny_http::Method::Head {
+                    req.respond(tiny_http::Response::empty(204)).unwrap();
+                    continue;
+                }
+                req.respond(tiny_http::Response::from_string("native-proxy-response"))
+                    .unwrap();
+            }
+        }
+    });
+    let tested = native(
+        "proxy-delay",
+        json!({"group":group,"url":format!("http://{address}/health")}),
+    )?;
+    let direct = &group_info(&tested)["all"][0];
+    assert!(direct["delay"].as_u64().is_some_and(|delay| delay > 0));
+    let url = format!("http://{address}/health");
+    let tested = native(
+        "proxy-node-delay",
+        json!({"group":group,"name":"DIRECT","url":url}),
+    )?;
+    assert!(tested["proxies"][0]["all"][0]["delay"]
+        .as_u64()
+        .is_some_and(|delay| delay > 0));
+    let tested = native(
+        "proxy-node-delay",
+        json!({"group":nested,"name":group,"url":url}),
+    )?;
+    assert!(tested["proxies"][2]["all"][0]["delay"]
+        .as_u64()
+        .is_some_and(|delay| delay > 0));
+    assert_eq!(tested["proxies"][2]["now"], group);
+    assert!(native(
+        "proxy-node-delay",
+        json!({"group":group,"name":provider_node,"url":url})
+    )
+    .is_err());
+    let tested = native(
+        "proxy-node-delay",
+        json!({"group":provided,"name":provider_node,"url":url}),
+    )?;
+    assert!(tested["proxies"][3]["all"][0]["delay"]
+        .as_u64()
+        .is_some_and(|delay| delay > 0));
+    let tested = native(
+        "proxy-node-delay",
+        json!({"group":reject_provider,"name":provider_node,"url":url}),
+    )?;
+    assert_eq!(tested["proxies"][4]["all"][0]["delay"], 0);
+    assert_eq!(tested["proxies"][1]["now"], "REJECT");
+    let snapshot = native("snapshot", json!({}))?;
+    let proxy = snapshot["status"]["port"].as_u64().unwrap() as u16;
+    let mut socket = TcpStream::connect(("127.0.0.1", proxy))?;
+    socket.set_read_timeout(Some(Duration::from_secs(8)))?;
+    write!(
+        socket,
+        "GET http://{address}/ HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut received = String::new();
+    socket.read_to_string(&mut received)?;
+    assert!(received.ends_with("native-proxy-response"), "{received}");
+    let mut rejected = TcpStream::connect(("127.0.0.1", proxy))?;
+    rejected.set_read_timeout(Some(Duration::from_secs(8)))?;
+    let port = address.rsplit_once(':').unwrap().1;
+    write!(rejected,"GET http://localhost:{port}/ HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")?;
+    let mut denied = String::new();
+    let _ = rejected.read_to_string(&mut denied);
+    assert!(!denied.contains("native-proxy-response"), "{denied}");
+
+    let target = TcpListener::bind("127.0.0.1:0")?;
+    let target_address = target.local_addr()?;
+    let mut connection = TcpStream::connect(("127.0.0.1", proxy))?;
+    connection.set_read_timeout(Some(Duration::from_secs(8)))?;
+    write!(
+        connection,
+        "CONNECT {target_address} HTTP/1.1\r\nHost: {target_address}\r\n\r\n"
+    )?;
+    let mut response = BufReader::new(connection.try_clone()?);
+    let mut status = String::new();
+    response.read_line(&mut status)?;
+    assert!(status.contains("200"), "{status}");
+    for line in response.lines() {
+        if line?.is_empty() {
+            break;
+        }
+    }
+    let received = target.accept()?.0;
+    let runtime = native("runtime", json!({}))?;
+    let id = runtime["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|connection| {
+            connection["metadata"]["destinationPort"].as_str()
+                == Some(&target_address.port().to_string())
+        })
+        .context("未发现真实代理连接")?["id"]
+        .clone();
+    assert!(runtime["traffic"]["downloadTotal"].as_u64().unwrap() > 0);
+    native("connection-close", json!({"id":id}))?;
+    let mut received = received;
+    received.set_read_timeout(Some(Duration::from_secs(8)))?;
+    assert_eq!(received.read(&mut [0u8])?, 0);
+    let global = native("mode-set", json!({"mode":"global"}))?;
+    assert_eq!(global["mode"], "global");
+    assert_eq!(global["proxies"].as_array().unwrap().len(), 1);
+    assert_eq!(global["proxies"][0]["name"], "GLOBAL");
+    assert_eq!(
+        native("proxy-select", json!({"group":"GLOBAL","name":other}))?["proxies"][0]["now"],
+        other
+    );
+    let direct = native("mode-set", json!({"mode":"direct"}))?;
+    assert_eq!(direct["mode"], "direct");
+    assert_eq!(direct["proxies"], json!([]));
+    assert_eq!(
+        native("profile-read", json!({"id":created["profiles"][0]["id"]}))?["yaml"],
+        yaml
+    );
+    native("stop", json!({}))?;
+    assert_eq!(native("start", json!({}))?["runtime"]["mode"], "direct");
+    assert_eq!(native("mode-set", json!({"mode":"rule"}))?["mode"], "rule");
+    assert!(native("mode-set", json!({"mode":"invalid"})).is_err());
+    let after = native("snapshot", json!({}))?;
+    assert_eq!(after["status"]["port"], snapshot["status"]["port"]);
+    assert_eq!(
+        after["status"]["controllerPort"],
+        snapshot["status"]["controllerPort"]
+    );
+    assert_eq!(group_info(&after["runtime"])["now"], "DIRECT");
+    assert_eq!(after["runtime"]["proxies"][1]["now"], "REJECT");
+    let global = native("mode-set", json!({"mode":"global"}))?;
+    assert_eq!(global["proxies"][0]["now"], other);
+    assert_eq!(
+        native("mode-set", json!({"mode":"rule"}))?["proxies"][1]["now"],
+        "REJECT"
+    );
+    let mut socket = TcpStream::connect(("127.0.0.1", proxy))?;
+    socket.set_read_timeout(Some(Duration::from_secs(8)))?;
+    write!(
+        socket,
+        "GET http://{address}/ HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut received = String::new();
+    socket.read_to_string(&mut received)?;
+    assert!(received.ends_with("native-proxy-response"), "{received}");
+    done.send(())?;
+    website.join().unwrap();
+    native("connections-close", json!({}))?;
+    shared.lock().unwrap().stop();
     Ok(())
 }
 
