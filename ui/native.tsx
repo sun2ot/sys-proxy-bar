@@ -62,7 +62,10 @@ const routeFingerprint = computed(() => JSON.stringify([
 ]));
 const isAndroid = platform.os === "android";
 const desktop = platform.desktop;
-if (desktop) Application.on("reopen", () => Window.get("main")?.focus());
+if (desktop) {
+  Application.setQuitMode("lastWindowClosed");
+  Application.on("reopen", () => Window.get("main")?.focus());
+}
 const wide = computed(() => desktop && windowSize().width >= 820);
 const nav: { page: Page; label: string; glyph: string }[] = [
   { page: "dashboard", label: "仪表盘", glyph: "dashboard" },
