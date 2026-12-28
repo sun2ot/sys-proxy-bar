@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.2.9（NSH 内测）
+
+- 显式隔离 Rust Windows、Linux、Android 平台 feature，拒绝无 feature、错误 target 或多个平台同时选择；构建脚本及 CI 逐平台选择对应目标。
+- Linux DEB 补充中文字体依赖，避免精简环境中的中文缺字。
+- Android 0.2.9+13，复用原 Beta 包名和签名。
+
 ## 0.2.8（NSH 内测）
 
 - 桌面发行改为标准安装包：Windows x64 使用 Inno Setup 安装程序，包含开始菜单、可选桌面快捷方式与系统卸载入口；安装、升级和卸载前正常退出 Relay，保留用户配置。Kubuntu 26.04 amd64 以原生 DEB 软件包发行，并按实际编译结果声明 glibc 2.39 与 libgcc-s1 依赖。
