@@ -1,7 +1,9 @@
-import { Canvas, Clipboard, List, Scroll, computed, effect, host, reduceMotion, signal, Text, View, windowSize } from "nsh";
+import { Canvas, Clipboard, List, Scroll, computed, effect, host, signal, Text, View, windowSize } from "nsh";
 import { palette } from "./theme";
 import { pagePadding } from "./chrome";
-import { AlertDialog, Button, Input, Menu, MenuItem, Sheet } from "nsh/base";
+import { popupMotion } from "./popup-motion";
+import { LiquidMenu as Menu } from "./popup-content";
+import { AlertDialog, Button, Input, MenuItem, Sheet } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 
 type Metadata = {
@@ -60,7 +62,7 @@ const muted = "text-muted-foreground";
 const accent = "text-primary";
 const card = "bg-card rounded-[16px] overflow-hidden";
 const row = "flex-row items-center gap-3 min-w-0 w-full";
-const popup = "rounded-[20px] p-1.5 bg-card min-w-[180px]";
+const popup = "rounded-[24px] corner-squircle p-2 bg-card min-w-[180px]";
 const sheet = "bg-card rounded-t-[26px] p-4 gap-3";
 const buttonStyle = "min-h-11 rounded-full px-3 items-center justify-center shrink-0 active:opacity-70";
 
@@ -222,7 +224,7 @@ function ConnectionDetail(props:Props&{record:()=>ObservedConnection; close:()=>
 const statuses = ["全部","活动","已关闭"] as const;
 const sorts = ["时间","上传","下载","速度"] as const;
 
-export function RequestsPage(props:Props) {
+export function RequestsPage(props:Props&{active:()=>boolean}) {
   const search=signal(""), status=signal<typeof statuses[number]>("全部"), sort=signal<typeof sorts[number]>("时间");
   const selected=signal<ObservedConnection|null>(null);
   const detailOpen=signal(false);
@@ -231,6 +233,14 @@ export function RequestsPage(props:Props) {
   const processFilter=signal(""), hiddenHost=signal("");
   const follow=signal(true);
   const paused=signal<ObservedConnection[]>([]);
+  effect(()=>{
+    if(props.active())return;
+    detailOpen.set(false);
+    selected.set(null);
+    detailTab.set("info");
+    follow.set(true);
+    paused.set([]);
+  });
   const all=()=>follow()?observed():paused();
   const active=computed(()=>observed().filter(r=>r.endedObserved==null).length);
   const shown=computed(()=>{
@@ -255,13 +265,13 @@ export function RequestsPage(props:Props) {
   return <View class="flex-1 min-h-0 min-w-0 flex-row px-3 gap-3">
     <View class="flex-1 min-w-0 min-h-0 gap-2">
       <View class={row}><Search value={search} onChange={search.set} placeholder="搜索连接"/>
-        <Menu presentation="popover" align="end" popupClass={popup} trigger={<Tool label="连接操作" text="⋯"/>}>
+        <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label="连接操作" text="⋯"/>}>
           <Choice label="关闭全部活动连接" disabled={props.busy()||!active()} action={()=>void closeAll()}/>
           {sorts.map(value=><Choice label={value+"排序"} selected={sort()===value} action={()=>sort.set(value)}/>)}
         </Menu>
       </View>
       <View class="flex-row gap-1 items-center min-w-0">
-        <Menu presentation="popover" align="start" popupClass={popup} trigger={<Tool label="连接状态筛选" text={status()+" ▾"} selected={status()!=="全部"}/>}>
+        <Menu presentation="popover" align="start" offset={8} margin={16} popupClass={popup} {...popupMotion("top left")} trigger={<Tool label="连接状态筛选" text={status()+" ▾"} selected={status()!=="全部"}/>}>
           {statuses.map(value=><Choice label={value} selected={status()===value} action={()=>status.set(value)}/>)}
         </Menu>
         <Text class={"flex-1 min-w-0 text-xs "+muted} style={{numberOfLines:1}}>{shown().length} 条 · {active()} 活动</Text>
@@ -285,7 +295,7 @@ export function RequestsPage(props:Props) {
               <Text class={"text-xs "+muted} style={{numberOfLines:1}}>{bytes((item().connection.upload??0)+(item().connection.download??0))}</Text>
             </View>
           </Button>
-          <Menu presentation="popover" align="end" popupClass={popup} trigger={<Tool label={"连接操作 "+title(item().connection)} text="⋯"/>}>
+          <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label={"连接操作 "+title(item().connection)} text="⋯"/>}>
             <Choice label="复制主机" disabled={!item().connection.metadata?.host} action={()=>void copy(props,item().connection.metadata!.host!,"已复制主机")}/>
             <Choice label="复制摘要" action={()=>void copy(props,summary(item()),"已复制摘要")}/>
             {process(item().connection)?<Choice label="仅此应用" action={()=>processFilter.set(process(item().connection))}/>:null}
@@ -346,6 +356,7 @@ export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) 
   const logs=computed(()=>props.logs().map(parseLog).reverse());
   const source=()=>following()?logs():paused();
   const sources=computed(()=>Array.from(new Set(source().map(log=>log.route?.app||log.source).filter(Boolean))));
+  const hasSources=computed(()=>sources().length>0);
   const visible=computed(()=>source().filter(log=>(!filter()||log.level===filter()) && (!sourceFilter()||log.source===sourceFilter()||log.route?.app===sourceFilter()) &&
     [log.message,log.level,log.source,log.time].join(" ").toLowerCase().includes(search().trim().toLowerCase())));
   const level=signal<LogLevel|null>(null);
@@ -354,7 +365,7 @@ export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) 
       level.set(await props.command<LogLevel>("log-level-read"));
     } catch(error) { props.onNotice(error instanceof Error?error.message:String(error)); }
   }
-  effect(()=>{if(props.active())void readLevel();});
+  effect(()=>{if(props.active()){void readLevel();return;}detailOpen.set(false);selected.set(null);});
   async function changeLevel(chosen:string|null) {
     const applied=await props.mutate("log-level-save",{level:chosen},"已更新日志级别") as LogLevel|undefined;
     if(applied)level.set(applied);
@@ -367,25 +378,24 @@ export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) 
   }
   return <View class="flex-1 min-h-0 min-w-0 px-3 gap-2">
     <View class="flex-row items-center gap-1 min-w-0 w-full"><Search value={search} onChange={search.set} placeholder="搜索日志"/>
-      <Menu presentation="popover" placement="bottom" align="end" offset={8} margin={12}
-        popupClass={popup+" corner-squircle"} popupStyle={{boxShadow:"0 4px 20px #00000026",transformOrigin:"top right",transitionProperty:reduceMotion()?"none":"opacity, transform",transitionDuration:180,transitionTimingFunction:"ease-out"}}
-        popupStartingStyle={reduceMotion()?undefined:{opacity:0,scale:.84}} popupEndingStyle={reduceMotion()?undefined:{opacity:0,scale:.92}}
+      <Menu presentation="popover" placement="bottom" align="end" offset={8} margin={16}
+        popupClass={popup} {...popupMotion()}
         trigger={<Tool label="核心日志级别" text={"核心 "+(level()?.level??"级别")+" ▾"} selected={!level()?.inherited&&level()!==null} disabled={props.busy()}/>}>
         <View class="px-3 pt-2 pb-1"><Text class="text-xs text-muted-foreground">核心日志级别</Text></View>
         <Choice label="随配置" selected={level()?.inherited} disabled={props.busy()} action={()=>void changeLevel(null)}/>
         {levels.map(value=><Choice label={value} selected={level()?.level===value&&!level()?.inherited} disabled={props.busy()} action={()=>void changeLevel(value)}/>)}
       </Menu>
-      <Menu presentation="popover" align="end" popupClass={popup} trigger={<Tool label="日志操作" text="⋯"/>}>
+      <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label="日志操作" text="⋯"/>}>
         <Choice label="导出日志" disabled={!source().length} action={()=>void exportLogs()}/>
         <Choice label="复制筛选日志" disabled={!visible().length} action={()=>void copy(props,[...visible()].reverse().map(log=>log.text).join("\n"),"已复制日志")}/>
       </Menu>
     </View>
     <View class="flex-row min-w-0 items-center gap-1">
-      <Menu presentation="popover" align="start" popupClass={popup} trigger={<Tool label="日志级别筛选" text={(filter()||"全部")+" ▾"} selected={!!filter()}/>}>
+      <Menu presentation="popover" align="start" offset={8} margin={16} popupClass={popup} {...popupMotion("top left")} trigger={<Tool label="日志级别筛选" text={(filter()||"全部")+" ▾"} selected={!!filter()}/>}>
         <Choice label="全部" selected={!filter()} action={()=>filter.set("")}/>
         {levels.filter(level=>level!=="silent").map(level=><Choice label={level} selected={filter()===level} action={()=>filter.set(level)}/>)}
       </Menu>
-      {sources().length?<Menu presentation="popover" align="start" popupClass={popup} trigger={<Tool label="日志来源筛选" text={sourceFilter()? "已筛选 ▾":"来源 ▾"} selected={!!sourceFilter()}/>}>
+      {hasSources()?<Menu presentation="popover" align="start" offset={8} margin={16} popupClass={popup} {...popupMotion("top left")} trigger={<Tool label="日志来源筛选" text={sourceFilter()? "已筛选 ▾":"来源 ▾"} selected={!!sourceFilter()}/>}>
         <Choice label="全部来源" selected={!sourceFilter()} action={()=>sourceFilter.set("")}/>
         {sources().map(value=><Choice label={value} selected={sourceFilter()===value} action={()=>sourceFilter.set(value)}/>)}
       </Menu>:null}

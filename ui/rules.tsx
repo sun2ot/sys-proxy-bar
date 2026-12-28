@@ -1,7 +1,9 @@
-import { computed, List, reduceMotion, Scroll, signal, Text, View, windowSize } from "nsh";
-import { AlertDialog, Button, Input, Menu, MenuItem, Sheet, Switch } from "nsh/base";
+import { computed, List, Scroll, signal, Text, View, windowSize } from "nsh";
+import { AlertDialog, Button, Input, MenuItem, Sheet, Switch } from "nsh/base";
 import type { ToolProps } from "./tools";
 import { pagePadding } from "./chrome";
+import { popupMotion } from "./popup-motion";
+import { LiquidMenu as Menu } from "./popup-content";
 
 type Overlay = {prepend:string[];append:string[];delete:string[];replace:Record<string,string>};
 type Provider = {name:string;behavior?:string;vehicleType?:string;format?:string;ruleCount?:number;updatedAt?:string};
@@ -30,7 +32,7 @@ const emptyOverlay=():Overlay=>({prepend:[],append:[],delete:[],replace:{}});
 const card="rounded-[20px] bg-card overflow-hidden";
 const field="h-11 rounded-xl bg-muted px-3 text-sm text-foreground";
 const action="h-11 px-3 items-center justify-center rounded-full shrink-0 bg-muted active:scale-[0.97] transition-transform duration-150 motion-reduce:transition-none";
-const menuMotion=()=>({align:"end" as const,placement:"bottom" as const,presentation:"popover" as const,offset:8,margin:12,popupClass:"rounded-[20px] bg-card p-1.5 min-w-[150px] max-h-[340px]",popupStyle:{boxShadow:"0 4px 18px #00000026",transformOrigin:"top right" as const,transitionProperty:reduceMotion()?"none":"opacity, transform",transitionDuration:180,transitionTimingFunction:"ease-out" as const},popupStartingStyle:reduceMotion()?undefined:{opacity:0,transform:[{scale:.84}]},popupEndingStyle:reduceMotion()?undefined:{opacity:0,transform:[{scale:.92}]}});
+const menuMotion=(origin="top right")=>({align:"end" as const,placement:"bottom" as const,presentation:"popover" as const,offset:8,margin:16,popupClass:"rounded-[24px] corner-squircle bg-card p-2 min-w-[150px] max-h-[340px]",...popupMotion(origin)});
 function splitRule(raw:string) {
   const [kind,...fields]=raw.split(",").map(value=>value.trim());
   const type=kind.toUpperCase();
@@ -143,7 +145,7 @@ function Item(props:{label:string;action:()=>void;disabled?:boolean;selected?:bo
   return <MenuItem accessibilityLabel={props.label} disabled={props.disabled} class="min-h-11 px-3 rounded-xl flex-row items-center gap-3 active:bg-muted" onSelect={props.action}><Text class="flex-1 min-w-0 text-sm text-foreground">{props.label}</Text>{props.selected?<Text class="text-primary">✓</Text>:null}</MenuItem>;
 }
 function Choice(props:{label:string;value:string;values:string[];change:(value:string)=>void;disabled?:boolean}) {
-  return <View class="gap-1"><Text class="text-xs text-muted-foreground">{props.label}</Text><Menu {...menuMotion()} align="start" trigger={<Button accessibilityLabel={props.label} disabled={props.disabled} class="min-h-12 rounded-xl bg-muted px-3 flex-row items-center justify-between gap-2"><Text class="flex-1 min-w-0 text-sm text-foreground" style={{numberOfLines:1}}>{props.value||"请选择"}</Text><Text class="text-muted-foreground">⌄</Text></Button>}>{props.values.map(value=><Item label={value} selected={props.value===value} action={()=>props.change(value)}/>)}</Menu></View>;
+  return <View class="gap-1"><Text class="text-xs text-muted-foreground">{props.label}</Text><Menu {...menuMotion("top left")} align="start" trigger={<Button accessibilityLabel={props.label} disabled={props.disabled} class="min-h-12 rounded-xl bg-muted px-3 flex-row items-center justify-between gap-2"><Text class="flex-1 min-w-0 text-sm text-foreground" style={{numberOfLines:1}}>{props.value||"请选择"}</Text><Text class="text-muted-foreground">⌄</Text></Button>}>{props.values.map(value=><Item label={value} selected={props.value===value} action={()=>props.change(value)}/>)}</Menu></View>;
 }
 function EditorSheet(props:ToolProps) {
   const close=()=>{editor.set(null);invalid.set("");};

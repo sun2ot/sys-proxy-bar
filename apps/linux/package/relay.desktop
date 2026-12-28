@@ -8,3 +8,4 @@ Icon=relay
 Terminal=false
 Categories=Network;
 StartupNotify=false
+StartupWMClass=net.relay.client

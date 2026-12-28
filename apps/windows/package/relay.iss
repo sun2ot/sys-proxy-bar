@@ -12,6 +12,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\Relay.exe
+SetupIconFile=..\..\..\assets\icons\relay.ico
 OutputDir={#OutputDir}
 OutputBaseFilename=Relay-{#AppVersion}-windows-x64-setup
 Compression=lzma2/max
@@ -50,7 +51,8 @@ chinesesimp.DataDirectory=请选择 RelayClient 用户数据目录之外的安�
 [Code]
 function RelayIsRunning: Boolean;
 begin
-  Result := FindWindowByClassName('RelayClientTray') <> 0;
+  Result := CheckForMutexes('Local\RelayClientLifecycle') or
+    (FindWindowByClassName('RelayClientTray') <> 0);
 end;
 
 function InitializeSetup: Boolean;

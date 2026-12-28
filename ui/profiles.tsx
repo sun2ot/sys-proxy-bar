@@ -1,6 +1,8 @@
 import { pagePadding } from "./chrome";
-import { Clipboard, host, reduceMotion, List, Scroll, signal, Text, View } from "nsh";
-import { AlertDialog, Button, ContextMenu, Input, Menu, MenuItem, Sheet } from "nsh/base";
+import { popupMotion } from "./popup-motion";
+import { LiquidContextMenu as ContextMenu, LiquidMenu as Menu } from "./popup-content";
+import { Clipboard, host, List, Scroll, signal, Text, View } from "nsh";
+import { AlertDialog, Button, Input, MenuItem, Sheet } from "nsh/base";
 
 type Usage = { upload?: number | null; download?: number | null; total?: number | null; expire?: number | null };
 export type Profile = { id: string; name: string; active?: boolean; remote?: boolean; draft?: boolean; updatedAt?: number | null; usage?: Usage | null };
@@ -23,14 +25,9 @@ const fillInk = "text-primary-foreground";
 const button = "min-h-11 px-4 rounded-full items-center justify-center active:scale-[0.97] transition-transform duration-150 ease-out motion-reduce:transition-none active:opacity-75";
 const surface = "bg-card";
 const field = "min-h-12 rounded-xl px-3 py-3 bg-muted " + ink;
-const menuStyle = "rounded-[20px] corner-squircle min-w-[175px] p-1.5 " + surface;
-const menuMotion=()=>({
-  popupClass:menuStyle,offset:8,margin:12,
-  popupStyle:{boxShadow:"0 4px 20px #00000026",transformOrigin:"top right" as const,transitionProperty:reduceMotion()?"none":"opacity, transform",transitionDuration:180,transitionTimingFunction:"ease-out" as const},
-  popupStartingStyle:reduceMotion()?undefined:{opacity:0,scale:.84},
-  popupEndingStyle:reduceMotion()?undefined:{opacity:0,scale:.92}
-});
-const menuRow = "min-h-11 px-3 flex-row items-center gap-3 rounded-xl active:bg-muted transition-colors duration-150 motion-reduce:transition-none";
+const menuStyle = "rounded-[24px] corner-squircle min-w-[175px] p-2 " + surface;
+const menuMotion = (origin = "top right") => ({popupClass:menuStyle,offset:8,margin:16,...popupMotion(origin)});
+const menuRow = "min-h-11 px-3 flex-row items-center gap-3 rounded-[16px] active:bg-muted transition-colors duration-150 motion-reduce:transition-none";
 const sheetStyle = "rounded-t-[28px] p-4 gap-4 " + surface;
 const sheet = signal<"link" | "edit" | "sort" | "custom" | null>(null);
 const name = signal("");
@@ -140,7 +137,7 @@ function ProfileCard(props: ProfileProps & {profile: () => Profile}) {
     {item("删除", "×", () => void remove(props, profile()), !!profile().active, true)}
   </View>;
   return <View testID={"profile-card-"+profile().id} class={"flex-row items-center rounded-[20px] corner-squircle min-h-[82px] pl-4 pr-2 w-full min-w-0 flex-none overflow-hidden " + (profile().active ? "bg-accent" : surface)}>
-    <ContextMenu class="flex-1 min-w-0" disabled={props.busy()} {...menuMotion()} presentation="popover"
+    <ContextMenu class="flex-1 min-w-0" disabled={props.busy()} {...menuMotion("top left")} presentation="popover"
       trigger={<Button class="flex-row items-center gap-2 min-h-[82px] w-full min-w-0" accessibilityLabel={profile().name} selected={!!profile().active} disabled={props.busy()} onPress={() => { if (!profile().active || profile().draft) void props.mutate("profile-activate", {id:profile().id}, "已选择配置"); }}>
         <View class="flex-1 min-w-0 gap-1">
           <Text class={"text-base font-semibold " + ink} style={{numberOfLines:1}}>{profile().name}</Text>

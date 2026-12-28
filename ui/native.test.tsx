@@ -1,14 +1,15 @@
 import { expect, open, test } from "nsh/test";
 
 type Request = { command: string; params: Record<string, unknown> };
-function fixture() {
+function fixture(remote=false) {
   let running = true, connected = false, mode = "rule", selected = "DIRECT";
+  let connections = [{ id: "conn", metadata: { host: "fixture.invalid" }, rule: "MATCH", upload: 100, download: 200 }];
   const commands: Request[] = [];
-  const profiles = [{ id: "p1", name: "测试配置", active: true, remote: false }];
+  const profiles = [{ id: "p1", name: "测试配置", active: true, remote, ...(remote?{updatedAt:1798000000,usage:{upload:1400,download:3120,total:1048576}}:{}) }];
   const snapshot = () => ({ status: { running, port: 7890, profiles, ports: {} }, runtime: {
-    mode, version: "fixture", uptimeSeconds: 12,
+    mode, version: "fixture", uptimeSeconds: 12, memory: 41943040,
     proxies: mode === "direct" ? [] : [{ name: mode === "global" ? "GLOBAL" : "代理选择", selectable: true, type: "Selector", now: selected, all: [{ name: "DIRECT", type: "Direct" }, { name: "测试节点", type: "Socks5", delay: 127 }] }],
-    connections: [{ id: "conn", metadata: { host: "fixture.invalid" }, rule: "MATCH", upload: 100, download: 200 }],
+    connections,
     rules: [{type:"MATCH",payload:"fixture-rule",proxy:"DIRECT"}],
     logs: [{type:"info",text:"fixture-log"}],
     traffic: { up: 1024, down: 2048, uploadTotal: 4096, downloadTotal: 8192 },
@@ -36,7 +37,7 @@ function fixture() {
     "desktop.toggle-tun": () => ({ proxy: false, tun: true }),
     "profile.pick-file": () => ({ name: "本地.yaml", yaml: "mode: rule\nrules:\n - MATCH,DIRECT" }),
   };
-  return { handlers, commands };
+  return { handlers, commands, replaceConnection:()=>{connections=[{ id:"next", metadata:{host:"fresh.invalid"}, rule:"MATCH",upload:10,download:20 }];} };
 }
 test("Android dashboard, real host actions and tabs stay reactive", async () => {
   const mock = fixture();
@@ -65,10 +66,21 @@ test("Desktop rail and real controller connection list", async () => {
   const app = await open("./native.tsx", { platform: "linux", width: 1120, height: 720, host: { handlers: mock.handlers } });
   await app.waitFor("text:运行中");
   await app.press("text:系统代理");
-  await app.press("label:活动连接");
+  expect(app.shows("label:活动连接")).toBe(false);
+  await app.press("label:工具");
+  await app.press("text:请求");
   await app.waitFor("text:fixture.invalid");
+  await app.press("id:connection-conn");
+  await app.waitFor("text:连接详情");
   await app.press("label:代理");
   await app.waitFor("text:测试节点");
+  mock.replaceConnection();
+  const callsBefore=mock.commands.filter(c=>c.command==="snapshot").length;
+  await app.press("label:工具");
+  await app.press("text:请求");
+  await app.waitFor("text:fresh.invalid");
+  expect(mock.commands.filter(c=>c.command==="snapshot").length).toBeGreaterThan(callsBefore);
+  expect(app.shows("text:连接详情")).toBe(false);
 });
 test("Windows dashboard uses desktop host without Android VPN actions", async () => {
   const mock = fixture();
@@ -92,7 +104,9 @@ test("compact Android viewport retains controls in dark mode", async () => {
   await app.waitFor("text:测试节点");
   const grid = app.layout("id:proxy-nodes")!;
   expect(grid.height > 240).toBe(true);
-  await app.press("label:切换节点布局");
+  await app.press("label:代理显示选项");
+  await app.press("label:布局");
+  await app.press("label:宽松布局");
   await app.press("text:测试节点");
   expect(mock.commands.some(c => c.command === "proxy-select")).toBe(true);
 });
@@ -206,5 +220,40 @@ test("real feedback: compact dashboard cards keep intrinsic height and content w
     const menu=app.layout("label:"+profile.name+" 更多")!;
     expect(row.x>=0&&row.x+row.width<=width).toBe(true);
     expect(menu.x>=row.x&&menu.x+menu.width<=row.x+row.width).toBe(true);
+  }
+});
+
+test("dashboard memory is available on every platform, wide profile/group cards align", async()=>{
+  for(const platform of ["android","windows","linux"] as const){
+    const mock=fixture(true);
+    const app=await open("./native.tsx",{platform,width:platform==="android"?393:1120,height:850,reducedMotion:true,host:{handlers:mock.handlers}});
+    await app.waitFor("text:测试配置");
+    if(platform==="android")await app.scroll("id:dashboard-scroll",1000);
+    await app.waitFor("text:核心内存");
+    expect(app.texts()).toContain("40.0 MB");
+    if(platform==="android")continue;
+    const config=app.layout("id:dashboard-profile-card")!;
+    const groups=app.layout("id:dashboard-groups-card")!;
+    expect(Math.abs(config.y-groups.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(config.height-groups.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(config.width-groups.width)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("desktop and Android tabs retain both layers during motion and commit the newest page",async()=>{
+  for(const platform of ["android","windows","linux"] as const){
+    const mock=fixture();
+    const app=await open("./native.tsx",{platform,width:platform==="android"?393:1080,height:780,clock:{},host:{handlers:mock.handlers}});
+    await app.waitFor("text:测试配置");
+    app.clock!.pause();
+    await app.press("label:配置");
+    await app.clock!.runFor(100);
+    expect(app.shows("id:page-dashboard")).toBe(true);
+    expect(app.shows("id:page-profiles")).toBe(true);
+    await app.press("label:工具");
+    await app.clock!.runFor(450);
+    expect(app.viewStyle("id:page-tools")?.opacity).toBe(1);
+    expect(app.shows("id:page-profiles")).toBe(false);
+    expect(app.shows("id:page-dashboard")).toBe(false);
   }
 });

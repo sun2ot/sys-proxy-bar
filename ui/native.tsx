@@ -1,5 +1,5 @@
 import { Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize } from "nsh";
-import { AlertDialog, Button, Input } from "nsh/base";
+import { AlertDialog, Button } from "nsh/base";
 import { BackHandler } from "nsh/mobile";
 import { Application, currentWindow, Window } from "nsh/desktop";
 import { flags } from "./flags";
@@ -12,6 +12,7 @@ import { PageChrome, pagePadding } from "./chrome";
 import { recordConnections, RequestsPage, LogsPage, type Connection, type LogRecord } from "./requests";
 import { AccessPage, AccessHeaderActions, confirmAccessExit, accessDirty } from "./access";
 import { RulesPage } from "./rules";
+import { ProfileEditor } from "./profile-editor";
 
 type Traffic = { up?: number | null; down?: number | null; uploadTotal?: number | null; downloadTotal?: number | null };
 type Runtime = { proxies?: ProxyGroup[]; connections?: Connection[]; logs?: LogRecord[]; proxyError?: string|null; traffic?: Traffic; mode?: string; version?: string; uptimeSeconds?: number | null; memory?: number | null };
@@ -52,6 +53,8 @@ const failure = signal("");
 const groupName = signal("");
 const samples = signal<{ up: number; down: number }[]>([]);
 const draft = signal<Draft>({ id: "", revision: "", name: "", yaml: "" });
+const editorSession = signal(0);
+const editorDirty = signal(false);
 const groups = signal<ProxyGroup[]>([]);
 const profiles = signal<Profile[]>([]);
 const activeProfile = computed(() => profiles().find(p => p.active));
@@ -79,7 +82,6 @@ const muted = "text-muted-foreground";
 const accent = "text-primary";
 const card = "rounded-[24px] corner-squircle bg-card px-5 py-[18px] gap-3";
 const inset = "rounded-2xl bg-secondary";
-const input = "rounded-xl bg-muted px-3 py-3 text-sm " + ink;
 const primary = "bg-primary";
 const primaryInk = "text-primary-foreground";
 const row = "flex-row items-center gap-3";
@@ -181,6 +183,15 @@ async function toggleDesktop(kind: "proxy" | "tun") {
 async function hostAction(name: string) { await run(() => host.call(name, {})); }
 function go(next: Page, pop=false) {
   if (next === page()) return;
+  if(page()==="edit" && editorDirty()){
+    if(busy())return;
+    void confirm("放弃修改","尚未保存配置，是否放弃修改？").then(ok=>{
+      if(!ok)return;
+      editorDirty.set(false);
+      go(next,pop);
+    });
+    return;
+  }
   const from=page(), turn=++pageTurn;
   const nextIsTop=isTop(next), fromIsTop=isTop(from);
   const route=!(nextIsTop&&fromIsTop);
@@ -188,11 +199,11 @@ function go(next: Page, pop=false) {
   const fresh=getPageMotion(next);
   const activeLayers=visibleLayers();
   const direction=route?(pop?-1:1):(nav.findIndex(item=>item.page===next)>=nav.findIndex(item=>item.page===from)?1:-1);
-  const width=windowSize().width;
+  const width=windowSize().width-(wide()?210:0);
   const slide=!route&&tabAnimation()==="slide";
   if(!visited().includes(next))visited.set([...visited(),next]);
   notice.set("");
-  if(reduceMotion()||(!route&&wide())) {
+  if(reduceMotion()) {
     page.set(next); visibleLayers.set([next]); fresh.opacity.set(1);fresh.offset.set(0);fresh.scale.set(1);
     for(const value of activeLayers)if(value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
   } else {
@@ -205,7 +216,7 @@ function go(next: Page, pop=false) {
     for(const value of activeLayers) {
       if(value===next)continue;
       const motion=getPageMotion(value);
-      tasks.push(motion.opacity.timing(0,{duration,easing}));
+      tasks.push(motion.opacity.timing(slide?1:0,{duration,easing}));
       tasks.push(motion.offset.timing(slide?-direction*width:0,{duration,easing}));
       tasks.push(motion.scale.timing(route?(pop?.86:.96):1,{duration,easing}));
     }
@@ -213,18 +224,26 @@ function go(next: Page, pop=false) {
     void Promise.all(tasks).then(()=>{
       if(turn!==pageTurn)return;
       visibleLayers.set([next]);
-      for(const value of activeLayers)if(value!==next){getPageMotion(value).offset.set(0);getPageMotion(value).scale.set(1);}
+      for(const value of activeLayers)if(value!==next){getPageMotion(value).opacity.set(0);getPageMotion(value).offset.set(0);getPageMotion(value).scale.set(1);}
     });
   }
   if(next==="dashboard")void checkExit();
+  if(next==="connections")void refresh();
 }
 function back() {
+  if(page()==="edit" && editorDirty()){
+    if(busy())return;
+    void confirm("放弃修改","尚未保存配置，是否放弃修改？").then(ok=>{
+      if(ok){editorDirty.set(false);back();}
+    });
+    return;
+  }
   if(page()==="access" && accessDirty()){void confirmAccessExit(accessProps).then(ok=>{if(ok)back();});return;}
   const history=stack();
   if(!history.length){go("dashboard",true);return;}
   stack.set(history.slice(0,-1));go(history[history.length-1],true);
 }
-function isTop(value: Page) { return nav.some(item => item.page === value) || (wide() && value === "connections"); }
+function isTop(value: Page) { return nav.some(item => item.page === value); }
 function navSelected(value: Page) {
   const root=isTop(page())?page():stack().find(isTop)??"tools";
   return root===value;
@@ -260,6 +279,7 @@ function Glyph(props: { name: string; tone?: string; size?: string }) {
       case "file": path([[6,3],[14,3],[19,8],[19,21],[6,21],[6,3]]);path([[14,3],[14,8],[19,8]]);path([[9,12],[16,12]]);path([[9,16],[16,16]]);break;
       case "tools": cx.beginPath();cx.roundRect(3,8,18,12,3);cx.stroke();path([[8,8],[8,4],[16,4],[16,8]]);path([[3,13],[21,13]]);cx.fillRect(10,11,4,4);break;
       case "connections": circle(12,4,2);circle(4,19,2);circle(20,19,2);path([[11,6],[5,17]]);path([[13,6],[19,17]]);path([[6,19],[18,19]]);break;
+      case "memory": cx.beginPath();cx.roundRect(5,5,14,14,2);cx.stroke();cx.beginPath();cx.roundRect(9,9,6,6,1);cx.stroke();for(const v of [8,12,16]){path([[v,2],[v,5]]);path([[v,19],[v,22]]);path([[2,v],[5,v]]);path([[19,v],[22,v]]);}break;
       case "rules": path([[5,5],[19,5],[19,19],[5,19],[5,5]]);for(const y of [9,12,15]) { cx.fillRect(8,y-1,2,2); path([[12,y],[16,y]]); } break;
       case "logs": for (const y of [6,12,18]) path([[4,y],[20,y]]);break;
       case "settings": circle(12,12,4);circle(12,12,9);for(let i=0;i<8;i++){ const t=i*Math.PI/4;path([[12+9*Math.cos(t),12+9*Math.sin(t)],[12+11*Math.cos(t),12+11*Math.sin(t)]]); }break;
@@ -360,9 +380,9 @@ function DashboardProfileCard() {
   const total=()=>usage()?.total??0;
   const used=()=>(usage()?.upload??0)+(usage()?.download??0);
   const canShowUsage=()=>total()>0&&usage()?.upload!=null&&usage()?.download!=null;
-  return <View testID="dashboard-profile-card" class={card+" min-w-0 overflow-hidden"}>
-    <View class={line}>
-      <Button accessibilityLabel="配置管理" class={row+" flex-1 min-w-0 h-10"} onPress={()=>go("profiles")}><Label text="配置" glyph="file"/><View class="flex-1"/><Glyph name="chevron"/></Button>
+  return <View testID="dashboard-profile-card" class={card+" min-w-0 overflow-hidden"+(wide()?" flex-1":"")}>
+    <View class={line+" min-h-11"}>
+      <Button accessibilityLabel="配置管理" class={row+" flex-1 min-w-0 h-11"} onPress={()=>go("profiles")}><Label text="配置" glyph="file"/><View class="flex-1"/><Glyph name="chevron"/></Button>
       {profile()?.remote?<IconAction glyph="refresh" label="更新订阅" disabled={busy()} onPress={async()=>{
         const id=profile()?.id;
         if(!id)return;
@@ -385,8 +405,8 @@ function DashboardProfileCard() {
 }
 function DashboardGroupsCard() {
   const shortLabel=(name:string)=>Array.from(name.trim()).slice(0,1).join("")||"◎";
-  return <View testID="dashboard-groups-card" class={card+" min-w-0 overflow-hidden"}>
-    <Button accessibilityLabel="查看代理组" class={line+" min-h-10"} onPress={()=>go("proxies")}><Label text="代理组" glyph="globe"/><Glyph name="chevron"/></Button>
+  return <View testID="dashboard-groups-card" class={card+" min-w-0 overflow-hidden"+(wide()?" flex-1":"")}>
+    <Button accessibilityLabel="查看代理组" class={line+" min-h-11"} onPress={()=>go("proxies")}><Label text="代理组" glyph="globe"/><Glyph name="chevron"/></Button>
     {groups().length?<View class={line+" flex-none min-w-0"}>
       <Button class="flex-row flex-1 min-w-0 items-end gap-1" onPress={()=>go("proxies")}><Text testID="dashboard-group-count" class={"text-[32px] font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{String(groups().length)}</Text><Text class={"text-sm mb-1 "+muted}>个</Text></Button>
       <View class="flex-row items-center gap-1 shrink-0" testID="dashboard-group-badges">
@@ -405,10 +425,10 @@ function Dashboard() {
     {isAndroid?null:wide()?<View class="flex-row gap-3 flex-none"><View class="flex-1 min-w-0"><SwitchRow label="系统代理" checked={desktopState().proxy??false} disabled={busy()} onPress={()=>toggleDesktop("proxy")}/></View><View class="flex-1 min-w-0"><SwitchRow label="TUN" checked={desktopState().tun??status().tun??false} disabled={busy()} onPress={()=>toggleDesktop("tun")}/></View></View>:<>
       <View class="flex-none w-full"><SwitchRow label="系统代理" checked={desktopState().proxy??false} disabled={busy()} onPress={()=>toggleDesktop("proxy")}/></View><View class="flex-none w-full"><SwitchRow label="TUN" checked={desktopState().tun??status().tun??false} disabled={busy()} onPress={()=>toggleDesktop("tun")}/></View>
     </>}
-    {wide()?<View class="flex-row flex-none gap-3"><View class="flex-1 min-w-0"><DashboardProfileCard/></View><View class="flex-1 min-w-0"><DashboardGroupsCard/></View></View>:<>
+    {wide()?<View class="flex-row items-stretch flex-none gap-3"><View class="flex-1 min-w-0"><DashboardProfileCard/></View><View class="flex-1 min-w-0"><DashboardGroupsCard/></View></View>:<>
       <View class="flex-none w-full min-w-0"><DashboardProfileCard/></View><View class="flex-none w-full min-w-0"><DashboardGroupsCard/></View>
     </>}
-    {desktop?<View class={card+" "+line+" flex-none"}><Label text="核心内存" glyph="rules"/><Text class={"text-xl font-bold "+ink}>{formatBytes(runtime().memory||undefined)}</Text></View>:null}
+    <View testID="core-memory-card" class={card+" "+line+" flex-none"}><Label text="核心内存" glyph="memory"/><Text testID="core-memory-value" class={"text-xl font-bold "+ink}>{formatBytes(runtime().memory)}</Text></View>
     {desktop?<Button class={card+" "+line+" flex-none"} onPress={()=>go("connections")}><Label text="活动连接" glyph="connections"/><Text class={"font-bold "+accent}>{runtime().connections?.length??0}</Text></Button>:null}
   </Scroll>;
 }
@@ -420,7 +440,9 @@ function Proxies() {
 async function openDraft(id: string) {
   const value = await run(() => command<Draft>("profile-read", { id }));
   if (!value) return;
+  editorDirty.set(false);
   draft.set(value);
+  editorSession.set(editorSession()+1);
   go("edit");
 }
 async function saveDraft() {
@@ -428,6 +450,7 @@ async function saveDraft() {
   const result = await run(() => command<Draft>("profile-save", { id: value.id, revision: value.revision, yaml: value.yaml, name: value.name }));
   if (!result) return;
   draft.set({ ...value, ...result });
+  editorDirty.set(false);
   go("profiles");
   await refresh();
 }
@@ -436,7 +459,12 @@ async function confirm(title: string, description: string) {
 }
 const profileProps = { profiles, busy, command, mutate, run, onNotice:(value:string)=>notice.set(value), onEditor:openDraft };
 function Profiles() { return <ProfilesPage {...profileProps}/>; }
-function Edit() { return <Scroll class="flex-1 min-h-0" contentClass="p-3 gap-3" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:12}}><View class={card}><Text class={"text-base font-semibold " + ink}>{draft().name}</Text><Input multiline class={input + " min-h-[360px]"} value={draft().yaml} onChange={({ value }) => draft.set({ ...draft(), yaml: value })}/><Action primary label="保存修改" onPress={saveDraft}/></View></Scroll>; }
+function Edit() {
+  return <Each of={[editorSession()]} key={value=>value}>{()=>(
+    <ProfileEditor name={draft().name} yaml={draft().yaml} busy={busy}
+      onSave={async yaml=>{draft.set({...draft(),yaml});await saveDraft();}} onDirtyChange={editorDirty.set}/>
+  )}</Each>;
+}
 
 const accessProps={onNotice:(text:string)=>notice.set(text),onSaved:()=>void refresh()};
 const requestProps={busy,mutate,command,onNotice:(value:string)=>notice.set(value)};
@@ -457,7 +485,7 @@ function NavItem(props:{item:typeof nav[number];selected:()=>boolean;desktop:boo
   });
   return <Button accessibilityLabel={props.item.label} selected={props.selected()} class={props.desktop?
     "h-12 px-3 rounded-xl flex-row gap-3 items-center "+(props.selected()?"bg-accent":""):
-    "flex-1 min-w-0 h-[54px] rounded-full items-center justify-center gap-1"} onPress={()=>go(props.item.page)}>
+    "flex-1 min-w-0 h-[52px] rounded-full items-center justify-center gap-1"} onPress={()=>go(props.item.page)}>
     <View style={{scale}}><Glyph name={props.item.glyph} tone={props.selected()?accent:muted}/></View>
     <Text class={(props.desktop?"text-sm":"text-xs")+" font-semibold "+(props.selected()?accent:muted)}>{props.item.label}</Text>
   </Button>;
@@ -477,12 +505,12 @@ function Nav() {
     if(reduceMotion())visibility.set(+next);
     else void visibility.timing(+next,{duration:300,easing:next?[0,.0,.2,1]:[.4,0,1,1]});
   });
-  const items=()=>wide()?[...nav.slice(0,3),{page:"connections" as Page,label:"活动连接",glyph:"connections"},nav[3]]:nav;
-  const lensWidth=()=>Math.max(0,(width()-8)/4);
+  const items=nav;
+  const lensWidth=()=>Math.max(0,(width()-10)/4);
   const availableWidth=()=>Math.max(0,windowSize().width-safeArea().left-safeArea().right);
   return wide()?<View testID="main-navigation" class="w-[210px] gap-2 p-3" style={{backgroundColor:palette().block+(preferences().sidebarBlur?"d9":"ff"),backdropFilter:preferences().sidebarBlur?"blur(16px)":undefined}}>
     <Text class={"text-xl font-semibold p-3 "+ink}>Relay</Text>
-    {items().map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={true}/>)}
+    {items.map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={true}/>)}
   </View>:<View testID="navigation-chrome" class="absolute bottom-0 left-0 right-0 items-center" accessibilityElementsHidden={!shown()}
     style={{paddingBottom:safeArea().bottom+(preferences().floating?12:0),
       backgroundColor:preferences().floating?"transparent":palette().surface,
@@ -494,8 +522,8 @@ function Nav() {
         boxShadow:preferences().floating?"0 2px 7px #00000016, 0 7px 18px #00000020":"0 -1px 7px #00000010",
         backdropFilter:preferences().floating&&preferences().glass!=="none"?`blur(${preferences().glass==="ultra"?24:12}px)`:undefined}}
       onLayout={({bounds})=>width.set(bounds.size.width)}>
-      <View testID="dock-selection" class="absolute top-1 left-1 h-[54px] rounded-full bg-accent" style={{width:lensWidth(),pointerEvents:"none",transform:[{translateX:position.mul(lensWidth())}]}}/>
-      {items().map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={false}/>)}
+      <View testID="dock-selection" class="absolute top-1 left-1 h-[52px] rounded-full bg-accent" style={{width:lensWidth(),pointerEvents:"none",transform:[{translateX:position.mul(lensWidth())}]}}/>
+      {items.map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={false}/>)}
     </View>
   </View>;
 }
@@ -524,7 +552,7 @@ function Screen(props: { value: Page }) {
     {!overlaysHeader()?heading():null}
     <PageChrome.Provider value={chrome}>
       <View class="flex-1 min-h-0">
-    {props.value === "dashboard" ? <Dashboard/> : props.value === "proxies" ? <Proxies/> : props.value === "profiles" ? <Profiles/> : props.value === "tools" ? <ToolsPage {...toolProps}/> : props.value === "connections" ? <RequestsPage {...requestProps}/> : props.value === "logs" ? <LogsPage {...requestProps} logs={()=>runtime().logs??[]} active={()=>page()==="logs"}/> : props.value === "rules" ? <RulesPage {...toolProps}/> : props.value === "edit" ? <Edit/> : props.value === "access" ? <AccessPage {...accessProps} active={()=>page()==="access"}/> : <ToolSettingsPage {...toolProps} value={props.value}/>}
+    {props.value === "dashboard" ? <Dashboard/> : props.value === "proxies" ? <Proxies/> : props.value === "profiles" ? <Profiles/> : props.value === "tools" ? <ToolsPage {...toolProps}/> : props.value === "connections" ? <RequestsPage {...requestProps} active={()=>page()==="connections"}/> : props.value === "logs" ? <LogsPage {...requestProps} logs={()=>runtime().logs??[]} active={()=>page()==="logs"}/> : props.value === "rules" ? <RulesPage {...toolProps}/> : props.value === "edit" ? <Edit/> : props.value === "access" ? <AccessPage {...accessProps} active={()=>page()==="access"}/> : <ToolSettingsPage {...toolProps} value={props.value}/>}
       </View>
     </PageChrome.Provider>
     {overlaysHeader()?<View class="absolute top-0 left-0 right-0" style={{pointerEvents:"box-none",zIndex:10}}>{heading()}</View>:null}

@@ -2,6 +2,8 @@
 #[path = "../../desktop_ipc.rs"]
 mod desktop_ipc;
 mod proxy;
+#[path = "../../tray_icons.rs"]
+mod tray_icons;
 
 use anyhow::{ensure, Context, Result};
 use desktop_ipc::{DesktopUi, Request};
@@ -12,6 +14,7 @@ use std::{
     cell::RefCell,
     env,
     mem::{size_of, zeroed},
+    os::windows::io::{FromRawHandle, OwnedHandle},
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{
@@ -19,6 +22,7 @@ use std::{
         Arc, Mutex,
     },
 };
+use tray_icons::TrayStatus;
 use windows_sys::Win32::{
     Foundation::*,
     System::{LibraryLoader::GetModuleHandleW, Threading::*},
@@ -65,6 +69,7 @@ fn shell(verb: &str, file: &str, args: &str) -> Result<()> {
 struct TrayState {
     system: bool,
     tun: bool,
+    status: TrayStatus,
 }
 
 struct TrayImage {
@@ -74,34 +79,15 @@ struct TrayImage {
 
 impl TrayImage {
     fn new(state: TrayState) -> Result<Self> {
-        let background = match (state.system, state.tun) {
-            (false, false) => [116, 105, 95, 255],
-            (true, false) => [83, 122, 32, 255],
-            (false, true) => [168, 94, 28, 255],
-            (true, true) => [119, 87, 48, 255],
-        };
         let mut pixels = [0u8; 32 * 32 * 4];
         let mut mask = [0xffu8; 32 * 4];
-        for y in 0..32 {
-            for x in 0..32 {
-                let index = ((31 - y) * 32 + x) as usize;
-                let inside = (x - 15i32).pow(2) + (y - 15i32).pow(2) < 225;
-                if !inside {
-                    continue;
-                }
-                let mark = ((9..13).contains(&x) && (6..19).contains(&y))
-                    || ((13..22).contains(&x) && ((6..9).contains(&y) || (12..15).contains(&y)))
-                    || ((19..22).contains(&x) && (9..12).contains(&y))
-                    || ((17..21).contains(&x) && (15..19).contains(&y));
-                let proxy_dot = state.system && (x - 10).pow(2) + (y - 23).pow(2) <= 9;
-                let tun_diamond = state.tun && (x - 21).abs() + (y - 23).abs() <= 4;
-                let color = if mark || proxy_dot || tun_diamond {
-                    [255; 4]
-                } else {
-                    background
-                };
-                pixels[index * 4..index * 4 + 4].copy_from_slice(&color);
-                mask[index / 8] &= !(0x80 >> (index % 8));
+        for (index, pixel) in state.status.argb().chunks_exact(4).enumerate() {
+            // Win32 expects bottom-up BGRA pixels, SNI expects top-down ARGB.
+            let dst = (31 - index / 32) * 32 + index % 32;
+            let alpha = pixel[0];
+            pixels[dst * 4..dst * 4 + 4].copy_from_slice(&[pixel[3], pixel[2], pixel[1], alpha]);
+            if alpha != 0 {
+                mask[dst / 8] &= !(0x80 >> (dst % 8));
             }
         }
         let handle = unsafe {
@@ -144,11 +130,18 @@ impl Tray {
         if !engine.running() {
             self.proxy.restore()?;
         }
+        let tun = engine.tun_active();
+        let system = self.proxy.active()?;
         let state = TrayState {
-            tun: engine.tun_active(),
-            system: self.proxy.active()?,
+            system,
+            tun,
+            status: TrayStatus::from_route(system, tun, engine.failed()),
         };
         drop(engine);
+        self.set_icon(operation, state)
+    }
+
+    fn set_icon(&self, operation: u32, state: TrayState) -> Result<()> {
         if self
             .image
             .borrow()
@@ -167,11 +160,23 @@ impl Tray {
         self.image.replace(Some(image));
         Ok(())
     }
+    fn show_connecting(&self, system: bool, tun: bool) {
+        let _ = self.set_icon(
+            NIM_MODIFY,
+            TrayState {
+                system,
+                tun,
+                status: TrayStatus::Connecting,
+            },
+        );
+    }
+
     fn publish_icon(&self, operation: u32, image: &TrayImage) -> Result<()> {
         let mut icon = self.icon;
         icon.hIcon = image.handle;
         let tip = wide(&format!(
-            "Relay · 系统代理{} · TUN {}",
+            "Relay · {} · 系统代理{} · TUN {}",
+            image.state.status.label(),
             if image.state.system {
                 "已开启"
             } else {
@@ -290,10 +295,17 @@ impl Tray {
         }
     }
 
+    fn shutdown(&self) -> Result<()> {
+        let ui = self.native_ui.borrow_mut().shutdown();
+        let restore = self.proxy.restore();
+        self.engine.lock().unwrap().stop();
+        restore.and(ui)
+    }
+
     fn action(&self, id: usize, hwnd: HWND) -> Result<()> {
         if id == EXIT {
             unsafe {
-                DestroyWindow(hwnd);
+                PostQuitMessage(0);
             }
             return Ok(());
         }
@@ -304,6 +316,7 @@ impl Tray {
         match id {
             SYSTEM if self.proxy.active()? => self.proxy.restore()?,
             SYSTEM => {
+                self.show_connecting(false, engine.tun_active());
                 if !engine.running() {
                     engine.start()?;
                 }
@@ -318,12 +331,15 @@ impl Tray {
                 }
                 shell("runas", &env::current_exe()?.to_string_lossy(), &args)?;
                 unsafe {
-                    DestroyWindow(hwnd);
+                    PostQuitMessage(0);
                 }
                 return Ok(());
             }
             TUN => {
                 let enable = !engine.tun_active();
+                if enable {
+                    self.show_connecting(self.proxy.active()?, false);
+                }
                 engine.set_tun(enable, None)?;
             }
             _ => (),
@@ -358,19 +374,9 @@ impl Tray {
             let mut pos = zeroed();
             GetCursorPos(&mut pos);
             SetForegroundWindow(hwnd);
-            let id = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                pos.x,
-                pos.y,
-                0,
-                hwnd,
-                null(),
-            ) as usize;
+            TrackPopupMenu(menu, TPM_RIGHTBUTTON, pos.x, pos.y, 0, hwnd, null());
             DestroyMenu(menu);
-            if id != 0 {
-                self.action(id, hwnd)?;
-            }
+            PostMessageW(hwnd, WM_NULL, 0, 0);
         }
         Ok(())
     }
@@ -380,14 +386,15 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, w, l);
     }
-    // DestroyWindow synchronously dispatches WM_DESTROY. Avoid borrowing Tray in that callback.
-    if msg == WM_DESTROY {
+    // Keep the tray window (and installer lifetime marker) until owned
+    // processes have stopped and the system proxy has been restored.
+    if msg == WM_CLOSE || msg == WM_DESTROY {
         PostQuitMessage(0);
         return 0;
     }
     if msg == WM_ENDSESSION && w != 0 {
-        let _ = (*ptr).proxy.restore();
-        (*ptr).engine.lock().unwrap().stop();
+        let _ = (*ptr).shutdown();
+        PostQuitMessage(0);
         return 0;
     }
     if msg == (*ptr).explorer {
@@ -399,6 +406,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     let result = match (msg, l as u32) {
         (CALLBACK, WM_LBUTTONUP) => (*ptr).action(HOME, hwnd),
         (CALLBACK, WM_RBUTTONUP) => (*ptr).menu(hwnd),
+        (WM_COMMAND, _) if matches!(w & 0xffff, HOME | SYSTEM | TUN | EXIT) => {
+            (*ptr).action(w & 0xffff, hwnd)
+        }
         (NATIVE_REQUEST, _) => {
             while let Ok(request) = (*ptr).native_requests.try_recv() {
                 let result = (*ptr)
@@ -448,6 +458,14 @@ fn run() -> Result<()> {
             return Ok(());
         }
     }
+    let _lifetime = unsafe {
+        let handle = CreateMutexW(null(), 0, wide("Local\\RelayClientLifecycle").as_ptr());
+        ensure!(!handle.is_null(), "{}", std::io::Error::last_os_error());
+        let already_running = GetLastError() == ERROR_ALREADY_EXISTS;
+        let owned = OwnedHandle::from_raw_handle(handle);
+        ensure!(!already_running, "Relay 正在启动或退出，请稍后重试");
+        owned
+    };
     let dir = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA")?)
         .join("RelayClient");
     let bundle = env::current_exe()?.parent().unwrap().to_owned();
@@ -456,7 +474,7 @@ fn run() -> Result<()> {
     let proxy = Proxy::new(&dir);
     proxy.restore()?;
     relay_core::install_ui(&bundle.join("ui"), &dir.join("ui"))?;
-    let ui_startup_log = dir.join("ui-startup.log");
+    let native_ui = DesktopUi::new(bundle.join("Relay-ui.exe"), dir.join("ui-startup.log"))?;
     engine.on_proxy_changed(move |port| Proxy::new(&dir).retarget(port));
     // Engine::start records the actual failure in the UI snapshot. Do not
     // block the first window on a modal dialog before a profile can be fixed.
@@ -507,7 +525,7 @@ fn run() -> Result<()> {
             icon,
             image: RefCell::new(None),
             explorer: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
-            native_ui: RefCell::new(DesktopUi::new(bundle.join("Relay-ui.exe"), ui_startup_log)),
+            native_ui: RefCell::new(native_ui),
             native_requests,
             native_sender,
         });
@@ -524,9 +542,12 @@ fn run() -> Result<()> {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        KillTimer(hwnd, 1);
+        let cleanup = tray.shutdown();
         Shell_NotifyIconW(NIM_DELETE, &tray.icon);
-        tray.engine.lock().unwrap().stop();
-        tray.proxy.restore()?;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(hwnd);
+        cleanup?;
     }
     Ok(())
 }
@@ -545,8 +566,17 @@ mod tests {
     #[test]
     fn tray_states_have_distinct_native_icons() -> Result<()> {
         let mut variants = HashSet::new();
-        for (system, tun) in [(false, false), (true, false), (false, true), (true, true)] {
-            let image = TrayImage::new(TrayState { system, tun })?;
+        for status in [
+            TrayStatus::Disconnected,
+            TrayStatus::Connecting,
+            TrayStatus::Connected,
+            TrayStatus::Error,
+        ] {
+            let image = TrayImage::new(TrayState {
+                system: false,
+                tun: false,
+                status,
+            })?;
             let mut info: ICONINFO = unsafe { zeroed() };
             let mut pixels = [0u8; 32 * 32 * 4];
             unsafe {

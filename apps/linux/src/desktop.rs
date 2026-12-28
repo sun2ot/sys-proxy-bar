@@ -1,4 +1,6 @@
 use crate::desktop_ipc::{self, DesktopUi, Request};
+#[path = "../../tray_icons.rs"]
+mod tray_icons;
 use crate::proxy::Proxy;
 use anyhow::{ensure, Context, Result};
 use ksni::blocking::TrayMethods;
@@ -15,6 +17,7 @@ use std::{
     },
     time::Duration,
 };
+use tray_icons::TrayStatus;
 
 enum Action {
     Home,
@@ -28,6 +31,7 @@ enum Action {
 struct State {
     system: bool,
     tun: bool,
+    status: TrayStatus,
 }
 
 struct Tray {
@@ -49,37 +53,10 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let background = match (self.state.system, self.state.tun) {
-            (false, false) => [255, 95, 105, 116],
-            (true, false) => [255, 32, 122, 83],
-            (false, true) => [255, 28, 94, 168],
-            (true, true) => [255, 48, 87, 119],
-        };
-        let mut data = Vec::with_capacity(32 * 32 * 4);
-        for row in 0..32i32 {
-            for column in 0..32i32 {
-                if (column - 15).pow(2) + (row - 15).pow(2) >= 225 {
-                    data.extend_from_slice(&[0; 4]);
-                    continue;
-                }
-                let mark = ((9..13).contains(&column) && (6..19).contains(&row))
-                    || ((13..22).contains(&column)
-                        && ((6..9).contains(&row) || (12..15).contains(&row)))
-                    || ((19..22).contains(&column) && (9..12).contains(&row))
-                    || ((17..21).contains(&column) && (15..19).contains(&row));
-                let dot = self.state.system && (column - 10).pow(2) + (row - 23).pow(2) <= 9;
-                let diamond = self.state.tun && (column - 21).abs() + (row - 23).abs() <= 4;
-                let color = match mark || dot || diamond {
-                    true => [255; 4],
-                    false => background,
-                };
-                data.extend_from_slice(&color);
-            }
-        }
         vec![ksni::Icon {
             width: 32,
             height: 32,
-            data,
+            data: self.state.status.argb().to_vec(),
         }]
     }
 
@@ -91,7 +68,8 @@ impl ksni::Tray for Tray {
         ksni::ToolTip {
             title: "Relay".into(),
             description: format!(
-                "系统代理{} · TUN {}",
+                "{} · 系统代理{} · TUN {}",
+                self.state.status.label(),
                 status(self.state.system),
                 status(self.state.tun)
             ),
@@ -278,7 +256,7 @@ pub fn run() -> Result<()> {
         state: State::default(),
     }
     .spawn()?;
-    let mut ui = DesktopUi::new("/usr/lib/relay/relay-native-ui".into(), ui_startup_log);
+    let mut ui = DesktopUi::new("/usr/lib/relay/relay-native-ui".into(), ui_startup_log)?;
     if let Err(error) = open_home(&mut ui, &actions) {
         show_error(&format!("{error:#}"));
     }
@@ -295,6 +273,9 @@ pub fn run() -> Result<()> {
         }
         while !stopped.load(Ordering::Relaxed) && !handle.is_closed() {
             let action = receiver.recv_timeout(Duration::from_secs(2)).ok();
+            if stopped.load(Ordering::Relaxed) || matches!(action, Some(Action::Exit)) {
+                break;
+            }
             if let Err(error) = ui.check_exit() {
                 show_error(&format!("{error:#}"));
             }
@@ -303,10 +284,20 @@ pub fn run() -> Result<()> {
                     show_error(&format!("{error:#}"));
                 }
             }
-            if matches!(action, Some(Action::Exit)) {
-                break;
-            }
             if let Some(action) = action {
+                let enabling_proxy = match &action {
+                    Action::System => true,
+                    Action::Native(request) => request.name == "desktop.toggle-proxy",
+                    _ => false,
+                } && !proxy.active()?;
+                let enabling_tun = match &action {
+                    Action::Tun => true,
+                    Action::Native(request) => request.name == "desktop.toggle-tun",
+                    _ => false,
+                } && !shared.lock().unwrap().tun_active();
+                if enabling_proxy || enabling_tun {
+                    handle.update(|tray| tray.state.status = TrayStatus::Connecting);
+                }
                 let applied = (|| -> Result<()> {
                     match action {
                         Action::Home => open_home(&mut ui, &actions),
@@ -332,17 +323,23 @@ pub fn run() -> Result<()> {
             if !engine.running() {
                 proxy.restore()?;
             }
+            let system = proxy.active()?;
+            let tun = engine.tun_active();
             let state = State {
-                system: proxy.active()?,
-                tun: engine.tun_active(),
+                system,
+                tun,
+                status: TrayStatus::from_route(system, tun, engine.failed()),
             };
             drop(engine);
             handle.update(|tray| tray.state = state);
         }
         Ok(())
     })();
-    handle.shutdown();
+    let ui_shutdown = ui.shutdown();
+    let restore = proxy.restore();
     shared.lock().unwrap().stop();
-    proxy.restore()?;
+    handle.shutdown().wait();
+    restore?;
+    ui_shutdown?;
     result
 }

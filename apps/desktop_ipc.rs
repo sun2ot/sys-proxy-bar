@@ -29,15 +29,19 @@ pub struct DesktopUi {
     executable: PathBuf,
     startup_log: PathBuf,
     children: Vec<Child>,
+    #[cfg(windows)]
+    job: relay_core::Job,
 }
 
 impl DesktopUi {
-    pub fn new(executable: PathBuf, startup_log: PathBuf) -> Self {
-        Self {
+    pub fn new(executable: PathBuf, startup_log: PathBuf) -> Result<Self> {
+        Ok(Self {
             executable,
             startup_log,
             children: Vec::new(),
-        }
+            #[cfg(windows)]
+            job: relay_core::Job::new()?,
+        })
     }
 
     pub fn open(&mut self, dispatch: impl Fn(Request) -> bool + Send + 'static) -> Result<()> {
@@ -51,12 +55,39 @@ impl DesktopUi {
         }
         writeln!(log, "\nRelay {} UI launch", env!("CARGO_PKG_VERSION"))?;
         let mut status_log = log.try_clone()?;
-        let mut child = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            let parent = std::process::id();
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        return Err(std::io::Error::other("Relay 服务已退出"));
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log))
             .spawn()
             .context("无法启动 Relay 原生界面")?;
+        #[cfg(windows)]
+        if let Err(error) = self.job.attach(&child) {
+            // Fast single-instance forwarding may already have exited normally.
+            if child.try_wait()?.is_some_and(|status| status.success()) {
+                return Ok(());
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.context("无法将界面进程纳入 Relay 生命周期"));
+        }
         let input = child.stdout.take().unwrap();
         let mut output = child.stdin.take().unwrap();
         self.children.push(child);
@@ -120,7 +151,7 @@ impl DesktopUi {
             }
             Err(error) => {
                 failed = Some(error.to_string());
-                false
+                true
             }
         });
         if let Some(status) = failed {
@@ -131,14 +162,39 @@ impl DesktopUi {
         }
         Ok(())
     }
+
+    pub fn shutdown(&mut self) -> Result<()> {
+        let mut failure = None;
+        self.children.retain_mut(|child| {
+            let result = (|| -> std::io::Result<()> {
+                if child.try_wait()?.is_none() {
+                    if let Err(error) = child.kill() {
+                        if child.try_wait()?.is_none() {
+                            return Err(error);
+                        }
+                    }
+                }
+                child.wait()?;
+                Ok(())
+            })();
+            match result {
+                Ok(()) => false,
+                Err(error) => {
+                    failure = Some(error);
+                    true
+                }
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error).context("未能退出 Relay 原生界面进程");
+        }
+        Ok(())
+    }
 }
 
 impl Drop for DesktopUi {
     fn drop(&mut self) {
-        for child in &mut self.children {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.shutdown();
     }
 }
 
@@ -185,13 +241,39 @@ mod tests {
             "#!/bin/sh\necho renderer-start-failed >&2\nexit 7\n",
         )?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
-        let mut ui = DesktopUi::new(executable, log.clone());
+        let mut ui = DesktopUi::new(executable, log.clone())?;
         ui.open(|_| false)?;
         assert_eq!(ui.children[0].wait()?.code(), Some(7));
         let error = ui.check_exit().unwrap_err().to_string();
         assert!(error.contains("7") && error.contains("ui-startup.log"));
         assert!(fs::read_to_string(log)?.contains("renderer-start-failed"));
         assert!(ui.check_exit().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_reaps_every_owned_renderer_and_allows_fresh_launch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("ui-fixture");
+        fs::write(&executable, "#!/bin/sh\nexec sleep 300\n")?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let mut ui = DesktopUi::new(executable, dir.path().join("ui-startup.log"))?;
+        ui.open(|_| false)?;
+        ui.open(|_| false)?;
+        let pids: Vec<_> = ui.children.iter().map(Child::id).collect();
+        ui.shutdown()?;
+        assert!(ui.children.is_empty());
+        for pid in pids {
+            assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+        ui.shutdown()?;
+        ui.open(|_| false)?;
+        assert!(ui.children[0].try_wait()?.is_none());
+        ui.shutdown()?;
         Ok(())
     }
 
@@ -210,7 +292,7 @@ printf '%s\n%s\n' "$first" "$second" > "$0.response"
 "#,
         )?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
-        let mut ui = DesktopUi::new(executable.clone(), dir.path().join("ui-startup.log"));
+        let mut ui = DesktopUi::new(executable.clone(), dir.path().join("ui-startup.log"))?;
         ui.open(|request| {
             let result = match request.name.as_str() {
                 "client.command" if request.data["command"] == "snapshot" => {

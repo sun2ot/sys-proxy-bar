@@ -62,15 +62,7 @@ public final class Tunnel extends VpnService {
     NotificationManager manager = getSystemService(NotificationManager.class);
     manager.createNotificationChannel(
         new NotificationChannel(CHANNEL, "VPN 连接", NotificationManager.IMPORTANCE_LOW));
-    startForeground(
-        1,
-        new Notification.Builder(this, CHANNEL)
-            .setContentTitle("Relay VPN")
-            .setContentText("打开连接设置")
-            .setSmallIcon(R.drawable.ic_stat_relay)
-            .setContentIntent(openHome())
-            .setOngoing(true)
-            .build());
+    startForeground(1, connectionNotification(state == State.CONNECTED));
     Client.worker.execute(
         () -> {
           if (device != null) return;
@@ -80,6 +72,7 @@ public final class Tunnel extends VpnService {
             active = this;
             Client.lastError = "";
             setState(this, State.CONNECTED);
+            startForeground(1, connectionNotification(true));
             handler.postDelayed(checkCore, 3000);
           } catch (Exception error) {
             Client.lastError = error.getMessage();
@@ -87,6 +80,16 @@ public final class Tunnel extends VpnService {
           }
         });
     return START_NOT_STICKY;
+  }
+
+  private Notification connectionNotification(boolean connected) {
+    return new Notification.Builder(this, CHANNEL)
+        .setContentTitle("Relay VPN")
+        .setContentText(connected ? "已连接" : "正在连接")
+        .setSmallIcon(connected ? R.drawable.ic_stat_relay : R.drawable.ic_stat_relay_connecting)
+        .setContentIntent(openHome())
+        .setOngoing(true)
+        .build();
   }
 
   private PendingIntent openHome() {

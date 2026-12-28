@@ -1,8 +1,9 @@
-import { Canvas, platform, Scroll, Text, View } from "nsh";
+import { appInfo, Canvas, Image, platform, Scroll, Text, View } from "nsh";
 import { palette, preferences } from "./theme";
 import { AppearancePage } from "./appearance";
 import { NetworkPage, openNetwork } from "./network";
-import { Button } from "nsh/base";
+import { Button, Link } from "nsh/base";
+import relayIcon from "./assets/relay-app.svg";
 import { DnsPage, openDns } from "./dns";
 import { openRules } from "./rules";
 import { pagePadding } from "./chrome";
@@ -35,8 +36,6 @@ const ink="text-foreground";
 const subtle="text-muted-foreground";
 const accent="text-primary";
 const surface="bg-card";
-const fill="bg-primary";
-const fillInk="text-primary-foreground";
 const row="flex-row items-center min-h-[58px] px-4 gap-3";
 const section="rounded-[26px] corner-squircle overflow-hidden "+surface;
 const content="px-3 pb-6 gap-4";
@@ -57,6 +56,7 @@ function Icon(props:{name:string}) {
       case "rules":path([[5,3],[19,3],[19,21],[5,21],[5,3]]);for(const y of [8,12,16])path([[8,y],[16,y]]);break;
       case "logs":for(const y of [6,12,18]){circle(4,y,0.5);path([[8,y],[20,y]]);}break;
       case "about":circle(12,12,9);circle(12,7,0.7);path([[12,11],[12,16]]);break;
+      case "github":path([[14,3],[21,3],[21,10]]);path([[21,3],[11,13]]);path([[11,3],[3,3],[3,21],[21,21],[21,13]]);break;
       default:path([[9,6],[15,12],[9,18]]);break;
     }
   }}/>;
@@ -83,5 +83,24 @@ export function ToolSettingsPage(props:ToolProps&{value:Exclude<ToolPage,"tools"
   if(props.value==="network")return <NetworkPage {...props}/>;
   if(props.value==="dns")return <DnsPage {...props}/>;
   if(props.value==="theme")return <AppearancePage animation={props.animation} setAnimation={props.setAnimation} desktop={platform.desktop}/>;
-  return <Scroll class="flex-1 min-h-0" contentClass={content} contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}><View class="items-center py-8 gap-3"><View class={"w-20 h-20 rounded-[26px] items-center justify-center "+fill}><Text class={"text-4xl font-bold "+fillInk}>R</Text></View><Text class={"text-2xl font-semibold "+ink}>Relay</Text></View><Section><Info label="代理核心" value="Mihomo"/><Info label="核心版本" value={props.version()??"—"}/><Info label="界面" value="Native Shell"/></Section></Scroll>;
+  return <Scroll class="flex-1 min-h-0" contentClass={content}
+    contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
+    <View class="items-center py-8 gap-3">
+      <Image testID="about-relay-icon" accessibilityLabel="Relay 图标" src={relayIcon} class="w-24 h-24" fadeDuration={0} style={{objectFit:"contain"}}/>
+      <Text class={"text-2xl font-semibold "+ink}>Relay</Text>
+      <Text testID="about-app-version" class={"text-sm "+subtle}>{appInfo().version??"—"}</Text>
+    </View>
+    <Section>
+      <Info label="代理核心" value="Mihomo"/>
+      <Info label="核心版本" value={props.version()??"—"}/>
+      <Info label="界面" value="Native Shell"/>
+      <Link href="https://github.com/sun2ot/sys-proxy-bar" accessibilityLabel="GitHub 项目" testID="about-github" class={row+" active:bg-muted"}>
+        <View class="flex-1 min-w-0 py-3 gap-1">
+          <Text class={"text-base "+ink}>GitHub</Text>
+          <Text class={"text-sm "+subtle}>github.com/sun2ot/sys-proxy-bar</Text>
+        </View>
+        <Icon name="github"/>
+      </Link>
+    </Section>
+  </Scroll>;
 }

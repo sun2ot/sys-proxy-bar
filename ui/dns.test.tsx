@@ -33,7 +33,7 @@ for(const width of [320,393]) test(`DNS preset, strategy and field edits work at
   await app.press("label:使用内置 DNS");
   expect(f.get().strategy).toBe("builtin");
   if(vpn) {
-    await app.waitFor("text:VPN/TUN 运行时 DNS 劫持始终启用");
+    await app.waitFor("text:VPN/TUN 强制 DNS 劫持");
     await expect(app.press("label:DNS AAAA 查询")).rejects.toMatchObject({code:"ERR_NSH_TEST_DISABLED"});
   }
   await app.press("label:优先 HTTP/3");
