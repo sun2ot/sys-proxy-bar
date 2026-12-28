@@ -1,6 +1,7 @@
 import { Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { BackHandler } from "nsh/mobile";
+import { Application, currentWindow, Window } from "nsh/desktop";
 import { flags } from "./flags";
 import { BloomPower, ExitGlobe } from "./dashboard-motion";
 import { ProxyPage, type ProxyGroup } from "./proxies";
@@ -61,6 +62,7 @@ const routeFingerprint = computed(() => JSON.stringify([
 ]));
 const isAndroid = platform.os === "android";
 const desktop = platform.desktop;
+if (desktop) Application.on("reopen", () => Window.get("main")?.focus());
 const wide = computed(() => desktop && windowSize().width >= 820);
 const nav: { page: Page; label: string; glyph: string }[] = [
   { page: "dashboard", label: "仪表盘", glyph: "dashboard" },
@@ -526,6 +528,7 @@ function Screen(props: { value: Page }) {
   </View>;
 }
 function App() {
+  if (desktop) currentWindow().set({title:"Relay"});
   effect(() => {
     untracked(() => { void refresh(); void restoreToolTheme(); void Storage.getItem("tab-animation").then(value=>{if(value==="slide"||value==="fade")tabAnimation.set(value);}); });
     let ticks=0;

@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    fs::OpenOptions,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -26,23 +27,33 @@ pub struct Request {
 
 pub struct DesktopUi {
     executable: PathBuf,
+    startup_log: PathBuf,
     children: Vec<Child>,
 }
 
 impl DesktopUi {
-    pub fn new(executable: PathBuf) -> Self {
+    pub fn new(executable: PathBuf, startup_log: PathBuf) -> Self {
         Self {
             executable,
+            startup_log,
             children: Vec::new(),
         }
     }
 
     pub fn open(&mut self, dispatch: impl Fn(Request) -> bool + Send + 'static) -> Result<()> {
-        self.children
-            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.startup_log)
+            .with_context(|| format!("无法打开界面启动日志：{}", self.startup_log.display()))?;
+        if log.metadata()?.len() > 1024 * 1024 {
+            log.set_len(0)?;
+        }
+        writeln!(log, "\nRelay {} UI launch", env!("CARGO_PKG_VERSION"))?;
         let mut child = Command::new(&self.executable)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::from(log))
             .spawn()
             .context("无法启动 Relay 原生界面")?;
         let input = child.stdout.take().unwrap();
@@ -85,6 +96,30 @@ impl DesktopUi {
                 }
             }
         });
+        Ok(())
+    }
+
+    pub fn check_exit(&mut self) -> Result<()> {
+        let mut failed = None;
+        self.children.retain_mut(|child| match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                if !status.success() {
+                    failed = Some(status.to_string());
+                }
+                false
+            }
+            Err(error) => {
+                failed = Some(error.to_string());
+                false
+            }
+        });
+        if let Some(status) = failed {
+            anyhow::bail!(
+                "Relay 原生界面异常退出（{status}）。启动日志：{}",
+                self.startup_log.display()
+            );
+        }
         Ok(())
     }
 }
@@ -132,6 +167,26 @@ mod tests {
     }
 
     #[test]
+    fn native_child_failure_is_reported_and_stderr_is_preserved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("ui-fixture");
+        let log = dir.path().join("ui-startup.log");
+        fs::write(
+            &executable,
+            "#!/bin/sh\necho renderer-start-failed >&2\nexit 7\n",
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let mut ui = DesktopUi::new(executable, log.clone());
+        ui.open(|_| false)?;
+        assert_eq!(ui.children[0].wait()?.code(), Some(7));
+        let error = ui.check_exit().unwrap_err().to_string();
+        assert!(error.contains("7") && error.contains("ui-startup.log"));
+        assert!(fs::read_to_string(log)?.contains("renderer-start-failed"));
+        assert!(ui.check_exit().is_ok());
+        Ok(())
+    }
+
+    #[test]
     fn native_child_exchanges_ordered_commands_through_private_pipes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let executable = dir.path().join("ui-fixture");
@@ -146,7 +201,7 @@ printf '%s\n%s\n' "$first" "$second" > "$0.response"
 "#,
         )?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
-        let mut ui = DesktopUi::new(executable.clone());
+        let mut ui = DesktopUi::new(executable.clone(), dir.path().join("ui-startup.log"));
         ui.open(|request| {
             let result = match request.name.as_str() {
                 "client.command" if request.data["command"] == "snapshot" => {

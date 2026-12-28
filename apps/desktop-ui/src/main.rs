@@ -52,13 +52,22 @@ fn run() -> Result<()> {
                 output.flush()?;
                 let mut response = String::new();
                 anyhow::ensure!(input.read_line(&mut response)? != 0, "Relay 服务已退出");
-                let mut response: Value = serde_json::from_str(&response)?;
-                if let Some(error) = response.get("error").and_then(Value::as_str) {
-                    anyhow::bail!("{error}");
-                }
-                Ok(response["result"].take())
+                Ok(serde_json::from_str(&response)?)
             })();
-            call.reply(result.map_err(|error| format!("{error:#}")));
+            let mut response = match result {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("Relay UI bridge disconnected: {error:#}");
+                    // A GUI that has lost its tray must not absorb a later
+                    // single-instance activation with a broken host connection.
+                    std::process::exit(1);
+                }
+            };
+            let reply = match response.get("error").and_then(Value::as_str) {
+                Some(error) => Err(error.to_owned()),
+                None => Ok(response["result"].take()),
+            };
+            call.reply(reply);
         }
     });
     backend::set_ui_sets(vec![nsh_base::registry()]);
@@ -88,6 +97,11 @@ fn run() -> Result<()> {
 }
 
 fn main() {
+    let mut logging = nsh_engine::logging::LogOptions::default();
+    logging.output = Some(Box::new(|record| {
+        eprintln!("{} {}: {}", record.level(), record.target(), record.args())
+    }));
+    nsh_engine::logging::install(logging);
     if let Err(error) = run() {
         eprintln!("Relay: {error:#}");
         std::process::exit(1);
