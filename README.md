@@ -4,7 +4,7 @@ Relay 在 Windows、Kubuntu 和 Android 上运行本机 Mihomo。主界面使用
 
 ## 使用
 
-**Windows x64**　解压完整发行包，运行 `Relay.exe`。首次启动打开 Relay 原生窗口；在「配置」添加并启用配置。单击通知区域图标打开原生窗口。右键菜单可打开原生窗口、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。切换配置时，系统代理随 `mixed-port` 变更。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
+**Windows x64**　运行 `Relay-0.2.8-windows-x64-setup.exe` 安装程序，从开始菜单启动 Relay（可选择创建桌面快捷方式）。默认安装到 `%LOCALAPPDATA%\Programs\Relay`，可在 Windows 设置的「已安装的应用」中卸载。安装、升级和卸载前先从托盘正常退出 Relay，以便恢复代理状态；不会删除 `%LOCALAPPDATA%\RelayClient` 中的订阅和设置。首次启动打开 Relay 原生窗口；在「配置」添加并启用配置。单击通知区域图标打开原生窗口。右键菜单可打开原生窗口、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。切换配置时，系统代理随 `mixed-port` 变更。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
 
 **Kubuntu 26.04 LTS amd64**　在安装包所在目录运行 `sudo apt install ./Relay-0.2.8-kubuntu-26.04-amd64.deb`，然后从应用菜单启动 Relay。首次打开 Relay 原生窗口；托盘单击、右键菜单、系统代理和 TUN 开关与 Windows 一致。「工具」提供网络、DNS、访问控制、主题、请求、规则和日志设置。支持 Plasma 的 StatusNotifierItem 托盘，无需 X11 托盘兼容层。
 
@@ -52,13 +52,13 @@ nsh test ui/*.test.tsx
 
 旧核心兼容接口和网页测试资源仍在仓库，原生客户端不再暴露此管理界面。
 
-在 Windows 上使用 PowerShell 7、Rust 1.97 以上 stable 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools 和 Windows SDK。从仓库根目录执行命令。首次构建会下载上游组件和依赖，核心与面板的初始版本及摘要位于 `scripts/components.ps1`。
+在 Windows 上使用 PowerShell 7、Rust 1.97 以上 stable 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools、Windows SDK 和 Inno Setup 6.5+（将 ISCC.exe 加入 PATH，或使用 `-InnoSetupCompiler` 指定完整路径）。从仓库根目录执行命令。首次构建会下载上游组件和依赖，核心与面板的初始版本及摘要位于 `scripts/components.ps1`。
 
 ```powershell
 ./scripts/build-windows.ps1
 ```
 
-产物为 `build/Relay-windows-x64.zip`。开发时可以直接启动 `build/components/windows/Relay.exe`。
+产物为 `build/Relay-0.2.8-windows-x64-setup.exe` 和同名 `.sha256` 校验文件。开发时可以直接启动 `build/components/windows/Relay.exe`；用户发行必须使用安装程序，不再交付便携 ZIP。
 
 Linux deb 的原生窗口 runner 需要在支持 GTK4 4.14+ 的 Linux 构建环境编译。Windows 仍可交叉构建托盘与 Rust 核心，但打包原生窗口时必须传入已在 Linux 编译的 runner（`-LinuxUiBinary`）。需要 PowerShell 7、Rust 1.97 以上和 Python 3.11 以上。脚本在 `build/tooling` 安装固定版本的 Zig 和 cargo-zigbuild，交叉编译到 Linux amd64、glibc 2.35 基线，再生成标准 Debian 包。Linux 主机需 GTK4 4.14+ 开发库，可用 PowerShell 7 执行同一脚本，使用本机 Rust 编译器构建。
 
