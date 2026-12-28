@@ -50,6 +50,7 @@ impl DesktopUi {
             log.set_len(0)?;
         }
         writeln!(log, "\nRelay {} UI launch", env!("CARGO_PKG_VERSION"))?;
+        let mut status_log = log.try_clone()?;
         let mut child = Command::new(&self.executable)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -63,6 +64,7 @@ impl DesktopUi {
         // another tray activation launches the runner again.
         thread::spawn(move || {
             let mut input = BufReader::new(input);
+            let mut snapshot_logged = false;
             loop {
                 let mut line = String::new();
                 match (&mut input).take(26_000_001).read_line(&mut line) {
@@ -73,6 +75,8 @@ impl DesktopUi {
                 let Ok(call) = serde_json::from_str::<Call>(&line) else {
                     break;
                 };
+                let is_snapshot =
+                    call.name == "client.command" && call.data["command"] == "snapshot";
                 let (reply, response) = mpsc::sync_channel(1);
                 if !dispatch(Request {
                     name: call.name,
@@ -93,6 +97,11 @@ impl DesktopUi {
                         .is_err()
                 {
                     break;
+                }
+                if !snapshot_logged && is_snapshot && result.get("result").is_some() {
+                    // Record only the successful handshake, never its content.
+                    let _ = writeln!(status_log, "Relay UI host snapshot ready");
+                    snapshot_logged = true;
                 }
             }
         });
@@ -213,6 +222,8 @@ printf '%s\n%s\n' "$first" "$second" > "$0.response"
             request.reply.send(result).is_ok()
         })?;
         assert!(ui.children[0].wait()?.success());
+        assert!(fs::read_to_string(dir.path().join("ui-startup.log"))?
+            .contains("Relay UI host snapshot ready"));
         let response = fs::read_to_string(executable.with_extension("response"))?;
         let messages: Vec<Value> = response
             .lines()
