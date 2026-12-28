@@ -4,7 +4,7 @@ Relay 在 Windows、Kubuntu 和 Android 上运行本机 Mihomo。主界面使用
 
 ## 使用
 
-**Windows x64**　运行 `Relay-0.2.9-windows-x64-setup.exe` 安装程序，从开始菜单启动 Relay（可选择创建桌面快捷方式）。默认安装到 `%LOCALAPPDATA%\Programs\Relay`，可在 Windows 设置的「已安装的应用」中卸载。安装、升级和卸载前先从托盘正常退出 Relay，以便恢复代理状态；不会删除 `%LOCALAPPDATA%\RelayClient` 中的订阅和设置。首次启动打开 Relay 原生窗口；在「配置」添加并启用配置。单击通知区域图标打开原生窗口。右键菜单可打开原生窗口、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。切换配置时，系统代理随 `mixed-port` 变更。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
+**Windows x64**　运行 `Relay-0.2.9-windows-x64-setup.exe` 安装程序，从开始菜单启动 Relay（可选择创建桌面快捷方式）。默认安装到 `%LOCALAPPDATA%\Programs\Relay`，可在 Windows 设置的「已安装的应用」中卸载。安装、升级和卸载前先从托盘正常退出 Relay，以便恢复代理状态；不会删除 `%LOCALAPPDATA%\RelayClient` 中的订阅和设置。首次启动打开 Relay 原生窗口；在「配置」添加并启用配置。单击通知区域图标或再次从开始菜单启动 Relay，可恢复并聚焦原生窗口。若主界面启动失败，查看 `%LOCALAPPDATA%\RelayClient\ui-startup.log`（Linux 为用户数据目录的同名日志）。右键菜单可打开原生窗口、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。切换配置时，系统代理随 `mixed-port` 变更。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
 
 **Kubuntu 26.04 LTS amd64**　在安装包所在目录运行 `sudo apt install ./Relay-0.2.9-kubuntu-26.04-amd64.deb`，然后从应用菜单启动 Relay。首次打开 Relay 原生窗口；托盘单击、右键菜单、系统代理和 TUN 开关与 Windows 一致。「工具」提供网络、DNS、访问控制、主题、请求、规则和日志设置。支持 Plasma 的 StatusNotifierItem 托盘，无需 X11 托盘兼容层。
 
@@ -85,6 +85,8 @@ rustup target add aarch64-linux-android x86_64-linux-android
 可直接安装的 APK 位于 `build/android/Relay-debug.apk`。0.2.9 内测可直接覆盖 0.2.4/0.2.5/0.2.6/0.2.7/0.2.8 Beta（相同应用 ID 与签名），构建使用 `RELAY_ANDROID_PACKAGE=net.relay.client.beta RELAY_ANDROID_ABIS=arm64-v8a ./scripts/build-android.sh`（Linux），输出 `build/android/Relay-beta-debug.apk`，独立签名与数据目录；首次创建 beta 测试签名需明确设置 `RELAY_CREATE_BETA_DEBUG_KEY=1`，后续构建必须复用原 signer。从 0.2.3 迁移到独立 Beta 包时先保留旧版与原配置，重新导入同一订阅或原始 YAML；两个应用不能同时接管系统 VPN。`-Release` 将待签名的产物写入 `build/android-signing/Relay-release-unsigned.apk`，使用项目的发布密钥签名后即可安装。升级已安装应用需要使用相同签名。
 
 ## 验证
+
+在专用 Windows 测试环境运行 `./scripts/test-windows-launch.ps1 -Setup build/Relay-0.2.9-windows-x64-setup.exe -Disposable`，从已安装的开始菜单入口验证真实可见窗口、实际控制器 IPC、最小化唤醒、重开及故障恢复。不要在日常使用的 Relay 用户会话运行此安装/卸载回归。
 
 Rust 各平台入口互斥选择单一目标 feature（默认不含平台）：Windows 为 `windows`，Linux 为 `linux`，Android 为 `android`。发行脚本自动选择对应 feature 和 target。手动构建须显式使用 `--no-default-features --features <平台> --target <目标架构>`；CI 分别检查 Windows x64 MSVC、Linux amd64 GNU 和 Android ARM64/x86_64 JNI，不使用 `--all-features` 代替跨平台验证。
 

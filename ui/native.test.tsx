@@ -70,6 +70,16 @@ test("Desktop rail and real controller connection list", async () => {
   await app.press("label:代理");
   await app.waitFor("text:测试节点");
 });
+test("Windows dashboard uses desktop host without Android VPN actions", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "windows", width: 1080, height: 780, host: { handlers: mock.handlers } });
+  await app.waitFor("text:运行中");
+  await app.press("text:系统代理");
+  await app.press("label:代理");
+  await app.waitFor("text:测试节点");
+  await app.press("text:测试节点");
+  expect(mock.commands.some(c => c.command === "proxy-select")).toBe(true);
+});
 test("compact Android viewport retains controls in dark mode", async () => {
   const mock = fixture();
   const app = await open("./native.tsx", { platform: "android", width: 360, height: 700,
