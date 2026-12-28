@@ -27,6 +27,7 @@ use windows_sys::Win32::{
 
 const CALLBACK: u32 = WM_APP + 1;
 const NATIVE_REQUEST: u32 = WM_APP + 2;
+const OPEN_HOME: u32 = WM_APP + 3;
 
 const HOME: usize = 1;
 const SYSTEM: usize = 3;
@@ -157,6 +158,11 @@ impl Tray {
             return Ok(());
         }
         let image = TrayImage::new(state)?;
+        let operation = if self.image.borrow().is_none() {
+            NIM_ADD
+        } else {
+            operation
+        };
         self.publish_icon(operation, &image)?;
         self.image.replace(Some(image));
         Ok(())
@@ -402,9 +408,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             Ok(())
         }
+        (OPEN_HOME, _) => (*ptr).open_home(hwnd),
         (WM_TIMER, _) => {
             let _ = (*ptr).update_icon(NIM_MODIFY);
-            Ok(())
+            (*ptr).native_ui.borrow_mut().check_exit()
         }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     };
@@ -426,6 +433,21 @@ fn run() -> Result<()> {
             }
         }
     }
+    if args.get(1).map(String::as_str) != Some("--elevated-tun") {
+        let existing = unsafe { FindWindowW(wide("RelayClientTray").as_ptr(), null()) };
+        if !existing.is_null() {
+            let mut pid = 0;
+            unsafe {
+                GetWindowThreadProcessId(existing, &mut pid);
+                let _ = AllowSetForegroundWindow(pid);
+            }
+            ensure!(
+                unsafe { PostMessageW(existing, OPEN_HOME, 0, 0) } != 0,
+                "无法唤醒正在运行的 Relay，请从托盘打开"
+            );
+            return Ok(());
+        }
+    }
     let dir = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA")?)
         .join("RelayClient");
     let bundle = env::current_exe()?.parent().unwrap().to_owned();
@@ -434,12 +456,11 @@ fn run() -> Result<()> {
     let proxy = Proxy::new(&dir);
     proxy.restore()?;
     relay_core::install_ui(&bundle.join("ui"), &dir.join("ui"))?;
+    let ui_startup_log = dir.join("ui-startup.log");
     engine.on_proxy_changed(move |port| Proxy::new(&dir).retarget(port));
-    // Keep the native UI reachable so an invalid saved profile can be replaced.
-    let startup = engine.start();
-    if let Err(e) = startup {
-        error(&format!("{e:#}"));
-    }
+    // Engine::start records the actual failure in the UI snapshot. Do not
+    // block the first window on a modal dialog before a profile can be fixed.
+    let _ = engine.start();
     if args.get(1).map(String::as_str) == Some("--elevated-tun") {
         if let Err(e) = engine.set_tun(true, None) {
             error(&format!("{e:#}"));
@@ -486,14 +507,18 @@ fn run() -> Result<()> {
             icon,
             image: RefCell::new(None),
             explorer: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
-            native_ui: RefCell::new(DesktopUi::new(bundle.join("Relay-ui.exe"))),
+            native_ui: RefCell::new(DesktopUi::new(bundle.join("Relay-ui.exe"), ui_startup_log)),
             native_requests,
             native_sender,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *tray as *mut Tray) as isize);
-        tray.update_icon(NIM_ADD)?;
+        // Explorer can be unavailable during login. The timer retries NIM_ADD
+        // until the icon is registered; the actual window opens regardless.
+        let _ = tray.update_icon(NIM_ADD);
         SetTimer(hwnd, 1, 2000, None);
-        let _ = tray.open_home(hwnd);
+        if let Err(error) = tray.open_home(hwnd) {
+            crate::error(&format!("{error:#}"));
+        }
         let mut msg = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

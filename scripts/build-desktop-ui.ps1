@@ -18,12 +18,12 @@ try {
         Copy-Item -LiteralPath $LinuxUiBinary -Destination "$($output.FullName)/relay-native-ui" -Force
     }
     if ($Platform -eq 'windows') {
-        cargo build --manifest-path apps/desktop-ui/Cargo.toml --locked --release --target x86_64-pc-windows-msvc
+        cargo build --manifest-path apps/desktop-ui/Cargo.toml --locked --release --no-default-features --features windows --target x86_64-pc-windows-msvc --target-dir apps/desktop-ui/target
         if ($LASTEXITCODE) { throw 'Windows NSH runner build failed' }
         Copy-Item apps/desktop-ui/target/x86_64-pc-windows-msvc/release/relay-native-ui.exe "$($output.FullName)/Relay-ui.exe" -Force
     }
     if ($Platform -eq 'linux' -and !$IsWindows) {
-        cargo build --manifest-path apps/desktop-ui/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+        cargo build --manifest-path apps/desktop-ui/Cargo.toml --locked --release --no-default-features --features linux --target x86_64-unknown-linux-gnu --target-dir apps/desktop-ui/target
         if ($LASTEXITCODE) { throw 'Linux NSH runner build failed' }
         Copy-Item apps/desktop-ui/target/x86_64-unknown-linux-gnu/release/relay-native-ui "$($output.FullName)/relay-native-ui" -Force
     }

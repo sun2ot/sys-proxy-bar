@@ -4,9 +4,9 @@ Relay 在 Windows、Kubuntu 和 Android 上运行本机 Mihomo。主界面使用
 
 ## 使用
 
-**Windows x64**　解压完整发行包，运行 `Relay.exe`。首次启动打开 Relay 原生窗口；在「配置」添加并启用配置。单击通知区域图标打开原生窗口。右键菜单可打开原生窗口、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。切换配置时，系统代理随 `mixed-port` 变更。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
+**Windows x64**　运行 `Relay-0.2.9-windows-x64-setup.exe` 安装程序，从开始菜单启动 Relay（可选择创建桌面快捷方式）。默认安装到 `%LOCALAPPDATA%\Programs\Relay`，可在 Windows 设置的「已安装的应用」中卸载。安装、升级和卸载前先从托盘正常退出 Relay，以便恢复代理状态；不会删除 `%LOCALAPPDATA%\RelayClient` 中的订阅和设置。首次启动打开 Relay 原生窗口；在「配置」添加并启用配置。单击通知区域图标或再次从开始菜单启动 Relay，可恢复并聚焦原生窗口。若主界面启动失败，查看 `%LOCALAPPDATA%\RelayClient\ui-startup.log`（Linux 为用户数据目录的同名日志）。右键菜单可打开原生窗口、切换系统代理、切换 TUN 或退出。首次以普通权限开启 TUN 时会显示 Windows 提权提示。切换配置时，系统代理随 `mixed-port` 变更。关闭系统代理或正常退出时，客户端恢复启用前的 WinINet 代理设置。Windows 强制结束客户端后，下次启动时会检查并恢复仍由 Relay 接管的设置。
 
-**Kubuntu 26.04 LTS amd64**　在安装包所在目录运行 `sudo apt install ./Relay-0.2.8-kubuntu-26.04-amd64.deb`，然后从应用菜单启动 Relay。首次打开 Relay 原生窗口；托盘单击、右键菜单、系统代理和 TUN 开关与 Windows 一致。「工具」提供网络、DNS、访问控制、主题、请求、规则和日志设置。支持 Plasma 的 StatusNotifierItem 托盘，无需 X11 托盘兼容层。
+**Kubuntu 26.04 LTS amd64**　在安装包所在目录运行 `sudo apt install ./Relay-0.2.9-kubuntu-26.04-amd64.deb`，然后从应用菜单启动 Relay。首次打开 Relay 原生窗口；托盘单击、右键菜单、系统代理和 TUN 开关与 Windows 一致。「工具」提供网络、DNS、访问控制、主题、请求、规则和日志设置。支持 Plasma 的 StatusNotifierItem 托盘，无需 X11 托盘兼容层。
 
 Linux 系统代理同时更新 KDE 和 GSettings，切换配置时跟随 `mixed-port`。关闭代理、退出、注销或用户服务异常终止后会恢复 Relay 接管的设置，保留用户另行修改的字段。数据位于 `${XDG_DATA_HOME:-$HOME/.local/share}/relay`。客户端通过 `systemd --user` 管理，停止服务时一并清理核心进程。
 
@@ -52,21 +52,21 @@ nsh test ui/*.test.tsx
 
 旧核心兼容接口和网页测试资源仍在仓库，原生客户端不再暴露此管理界面。
 
-在 Windows 上使用 PowerShell 7、Rust 1.97 以上 stable 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools 和 Windows SDK。从仓库根目录执行命令。首次构建会下载上游组件和依赖，核心与面板的初始版本及摘要位于 `scripts/components.ps1`。
+在 Windows 上使用 PowerShell 7、Rust 1.97 以上 stable 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools、Windows SDK 和 Inno Setup 6.5+（将 ISCC.exe 加入 PATH，或使用 `-InnoSetupCompiler` 指定完整路径）。从仓库根目录执行命令。首次构建会下载上游组件和依赖，核心与面板的初始版本及摘要位于 `scripts/components.ps1`。
 
 ```powershell
 ./scripts/build-windows.ps1
 ```
 
-产物为 `build/Relay-windows-x64.zip`。开发时可以直接启动 `build/components/windows/Relay.exe`。
+产物为 `build/Relay-0.2.9-windows-x64-setup.exe` 和同名 `.sha256` 校验文件。开发时可以直接启动 `build/components/windows/Relay.exe`；用户发行必须使用安装程序，不再交付便携 ZIP。
 
-Linux deb 的原生窗口 runner 需要在支持 GTK4 4.14+ 的 Linux 构建环境编译。Windows 仍可交叉构建托盘与 Rust 核心，但打包原生窗口时必须传入已在 Linux 编译的 runner（`-LinuxUiBinary`）。需要 PowerShell 7、Rust 1.97 以上和 Python 3.11 以上。脚本在 `build/tooling` 安装固定版本的 Zig 和 cargo-zigbuild，交叉编译到 Linux amd64、glibc 2.35 基线，再生成标准 Debian 包。Linux 主机需 GTK4 4.14+ 开发库，可用 PowerShell 7 执行同一脚本，使用本机 Rust 编译器构建。
+Linux deb 的原生窗口 runner 需要在支持 GTK4 4.14+ 的 Linux 构建环境编译。Windows 仍可交叉构建托盘与 Rust 核心，但打包原生窗口时必须传入已在 Linux 编译的 runner（`-LinuxUiBinary`）。需要 PowerShell 7、Rust 1.97 以上和 Python 3.11 以上。脚本在 `build/tooling` 安装固定版本的 Zig 和 cargo-zigbuild，交叉编译到 Linux amd64、glibc 2.35 基线，再生成标准 Debian 包。Linux 主机需 GTK4 4.14+ 开发库，可用 PowerShell 7 执行同一脚本，使用本机 Rust 编译器构建。完整 0.2.9 DEB 发行包的已验证运行库基线为 glibc 2.39（仅交叉编译的托盘程序可使用 2.35 基线），另需 libgcc-s1 与中文字体 fonts-noto-cjk；目标为 Kubuntu 26.04。
 
 ```powershell
 ./scripts/build-linux.ps1 -Python python
 ```
 
-若 Python 不在 PATH 中，`-Python` 传入其完整路径。产物为 `build/Relay-0.2.8-kubuntu-26.04-amd64.deb` 和同名 `.deb.sha256`。包内包含官方 Mihomo、zashboard、应用菜单入口、用户服务和授权策略。安装时由 apt 安装桌面依赖；包升级或移除会先停止用户服务并恢复代理，`apt purge relay` 还会删除系统核心更新缓存，保留各用户的配置。
+若 Python 不在 PATH 中，`-Python` 传入其完整路径。产物为 `build/Relay-0.2.9-kubuntu-26.04-amd64.deb` 和同名 `.deb.sha256`。包内包含官方 Mihomo、zashboard、应用菜单入口、用户服务和授权策略。安装时由 apt 安装桌面依赖；包升级或移除会先停止用户服务并恢复代理，`apt purge relay` 还会删除系统核心更新缓存，保留各用户的配置。
 
 Android 构建使用 JDK 17、Go、Android SDK Platform 35、Build Tools 35.0.0 和 NDK 27.2.12479018。设置 `JAVA_HOME`、`ANDROID_HOME`，确保 PATH 中有 `go.exe`。脚本校验官方 Mihomo 源码归档及 NSH Android AAR，使用 Go 1.26.0 和上游 `cmfa,with_gvisor` 标签构建适用于普通 Android 应用的核心，并用 SDK 自带工具签署 APK。在 Linux 主机还需 Python 3、curl、unzip。
 
@@ -82,37 +82,41 @@ rustup target add aarch64-linux-android x86_64-linux-android
 ./scripts/build-android.sh
 ```
 
-可直接安装的 APK 位于 `build/android/Relay-debug.apk`。0.2.8 内测可直接覆盖 0.2.4/0.2.5/0.2.6/0.2.7 Beta（相同应用 ID 与签名），构建使用 `RELAY_ANDROID_PACKAGE=net.relay.client.beta RELAY_ANDROID_ABIS=arm64-v8a ./scripts/build-android.sh`（Linux），输出 `build/android/Relay-beta-debug.apk`，独立签名与数据目录；首次创建 beta 测试签名需明确设置 `RELAY_CREATE_BETA_DEBUG_KEY=1`，后续构建必须复用原 signer。从 0.2.3 迁移到独立 Beta 包时先保留旧版与原配置，重新导入同一订阅或原始 YAML；两个应用不能同时接管系统 VPN。`-Release` 将待签名的产物写入 `build/android-signing/Relay-release-unsigned.apk`，使用项目的发布密钥签名后即可安装。升级已安装应用需要使用相同签名。
+可直接安装的 APK 位于 `build/android/Relay-debug.apk`。0.2.9 内测可直接覆盖 0.2.4/0.2.5/0.2.6/0.2.7/0.2.8 Beta（相同应用 ID 与签名），构建使用 `RELAY_ANDROID_PACKAGE=net.relay.client.beta RELAY_ANDROID_ABIS=arm64-v8a ./scripts/build-android.sh`（Linux），输出 `build/android/Relay-beta-debug.apk`，独立签名与数据目录；首次创建 beta 测试签名需明确设置 `RELAY_CREATE_BETA_DEBUG_KEY=1`，后续构建必须复用原 signer。从 0.2.3 迁移到独立 Beta 包时先保留旧版与原配置，重新导入同一订阅或原始 YAML；两个应用不能同时接管系统 VPN。`-Release` 将待签名的产物写入 `build/android-signing/Relay-release-unsigned.apk`，使用项目的发布密钥签名后即可安装。升级已安装应用需要使用相同签名。
 
 ## 验证
+
+在专用 Windows 测试环境运行 `./scripts/test-windows-launch.ps1 -Setup build/Relay-0.2.9-windows-x64-setup.exe -Disposable`，从已安装的开始菜单入口验证真实可见窗口、实际控制器 IPC、最小化唤醒、重开及故障恢复。不要在日常使用的 Relay 用户会话运行此安装/卸载回归。
+
+Rust 各平台入口互斥选择单一目标 feature（默认不含平台）：Windows 为 `windows`，Linux 为 `linux`，Android 为 `android`。发行脚本自动选择对应 feature 和 target。手动构建须显式使用 `--no-default-features --features <平台> --target <目标架构>`；CI 分别检查 Windows x64 MSVC、Linux amd64 GNU 和 Android ARM64/x86_64 JNI，不使用 `--all-features` 代替跨平台验证。
 
 ```powershell
 cargo fmt --all -- --check
 ./scripts/components.ps1 windows
-cargo test -p relay-core real_subscription_panel_and_proxy_rollback -- --ignored
+cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc real_subscription_panel_and_proxy_rollback -- --ignored
 ```
 
-NSH 端到端交互测试使用确定性的 host 边界测试信号、导航和操作指令；真实核心测试独立调用实际控制器，避免将模拟数据当成代理验证。Linux 本机还可运行 `cargo test -p relay-core native_commands_use_real_mihomo -- --ignored`，验证选节点、延迟、模式、TCP/HTTP 请求和连接关闭。
+NSH 端到端交互测试使用确定性的 host 边界测试信号、导航和操作指令；真实核心测试独立调用实际控制器，避免将模拟数据当成代理验证。Linux 本机还可运行 `cargo test -p relay-core --no-default-features --features linux --target x86_64-unknown-linux-gnu native_commands_use_real_mihomo -- --ignored`，验证选节点、延迟、模式、TCP/HTTP 请求和连接关闭。
 
 集成测试在临时目录启动发行版 Mihomo，读取嵌入发行包的 zashboard，导入本地 HTTP 订阅，拒绝错误规则，再向本机测试站点发送经过 mixed-port 的 HTTP 请求。
 
-`cargo test -p relay-desktop wininet_request_and_restore -- --ignored` 会短暂切换当前 Windows 用户的系统代理，通过 WinINet 向仅在测试配置中解析的主机发出请求，再恢复并比对原设置。
+`cargo test -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc wininet_request_and_restore -- --ignored` 会短暂切换当前 Windows 用户的系统代理，通过 WinINet 向仅在测试配置中解析的主机发出请求，再恢复并比对原设置。
 
-`cargo test -p relay-core independent_component_updates -- --ignored` 会在临时目录实际更新两个上游组件。需要通过已有 HTTP 代理访问 GitHub 时，可将 `RELAY_TEST_HTTP_PROXY` 设置为该代理的 `IP:端口`。
+`cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc independent_component_updates -- --ignored` 会在临时目录实际更新两个上游组件。需要通过已有 HTTP 代理访问 GitHub 时，可将 `RELAY_TEST_HTTP_PROXY` 设置为该代理的 `IP:端口`。
 
-`cargo test -p relay-core explicit_mixed_port_is_used -- --ignored` 会启动真实 Mihomo，并检查 YAML 中声明的 `mixed-port` 正在监听。
+`cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc explicit_mixed_port_is_used -- --ignored` 会启动真实 Mihomo，并检查 YAML 中声明的 `mixed-port` 正在监听。
 
-`cargo test -p relay-core tun_failure_preserves_live_controller_and_connections -- --ignored` 使用 Windows 不支持的继承 TUN 文件描述符触发真实创建失败，反复核对回退后的运行配置、控制器地址和切换前建立的 SOCKS 连接。
+`cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc tun_failure_preserves_live_controller_and_connections -- --ignored` 使用 Windows 不支持的继承 TUN 文件描述符触发真实创建失败，反复核对回退后的运行配置、控制器地址和切换前建立的 SOCKS 连接。
 
-在管理员 PowerShell 中运行 `cargo test -p relay-core windows_tun_routes_tcp_udp_and_dns -- --ignored`，会反复启停真实 Windows TUN，并通过普通套接字验证 TCP、UDP、TCP DNS 和 UDP DNS。测试仅接管 `198.18.0.0/16`，上游 DNS 和目标服务均位于本机，不需要订阅或外部站点。
+在管理员 PowerShell 中运行 `cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc windows_tun_routes_tcp_udp_and_dns -- --ignored`，会反复启停真实 Windows TUN，并通过普通套接字验证 TCP、UDP、TCP DNS 和 UDP DNS。测试仅接管 `198.18.0.0/16`，上游 DNS 和目标服务均位于本机，不需要订阅或外部站点。
 
 Android 设备验证可以通过 `adb install -r build/android/Relay-debug.apk` 安装。打开连接设置、导入配置、授权 VPN 后，用浏览器访问站点，在原生「工具 → 活动连接」中核对流量，最后断开并检查系统 VPN 状态。
 
 Linux 真实核心验证在 Linux 上执行，先运行 `pwsh ./scripts/components.ps1 linux` 并执行 `chmod +x build/components/linux/mihomo`，再运行：
 
 ```sh
-cargo test -p relay-core real_subscription_panel_and_proxy_rollback -- --ignored
-cargo test -p relay-core explicit_mixed_port_is_used -- --ignored
+cargo test -p relay-core --no-default-features --features linux --target x86_64-unknown-linux-gnu real_subscription_panel_and_proxy_rollback -- --ignored
+cargo test -p relay-core --no-default-features --features linux --target x86_64-unknown-linux-gnu explicit_mixed_port_is_used -- --ignored
 ```
 
 KDE 系统代理恢复测试使用临时配置和隔离的 D-Bus 会话，不修改当前桌面的代理：
@@ -121,7 +125,7 @@ KDE 系统代理恢复测试使用临时配置和隔离的 D-Bus 会话，不修
 config_dir=$(mktemp -d)
 touch "$config_dir/relay-proxy-test"
 dbus-run-session -- env XDG_CONFIG_HOME="$config_dir" GSETTINGS_BACKEND=keyfile \
-  cargo test -p relay-linux kde_proxy_retargets_and_restores_owned_settings -- --ignored
+  cargo test -p relay-linux --no-default-features --features linux --target x86_64-unknown-linux-gnu kde_proxy_retargets_and_restores_owned_settings -- --ignored
 ```
 
 Kubuntu 桌面验收：安装 deb 后从应用菜单启动，导入配置，检查托盘四种状态、编辑窗口和面板；开启系统代理后切换到不同 `mixed-port` 的配置，再退出并核对 KDE 原代理设置。开启 TUN 时确认系统授权，检查网页和 DNS 连通性，关闭后检查路由恢复；拒绝授权时核心和面板应继续可用。开启系统代理后执行 `systemctl --user kill --signal=KILL relay.service`，确认服务清理核心和代理。卸载前无需手工关闭客户端。

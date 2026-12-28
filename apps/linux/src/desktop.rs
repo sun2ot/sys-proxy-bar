@@ -262,6 +262,7 @@ pub fn run() -> Result<()> {
     let mut engine = Engine::open(dir.clone(), binary)?;
     proxy.restore()?;
     relay_core::install_ui(&PathBuf::from("/usr/share/relay/ui"), &dir.join("ui"))?;
+    let ui_startup_log = dir.join("ui-startup.log");
     engine.on_proxy_changed(move |port| Proxy::new(&dir).retarget(port));
     if let Err(error) = engine.start() {
         show_error(&format!("{error:#}"));
@@ -277,7 +278,7 @@ pub fn run() -> Result<()> {
         state: State::default(),
     }
     .spawn()?;
-    let mut ui = DesktopUi::new("/usr/lib/relay/relay-native-ui".into());
+    let mut ui = DesktopUi::new("/usr/lib/relay/relay-native-ui".into(), ui_startup_log);
     if let Err(error) = open_home(&mut ui, &actions) {
         show_error(&format!("{error:#}"));
     }
@@ -294,6 +295,9 @@ pub fn run() -> Result<()> {
         }
         while !stopped.load(Ordering::Relaxed) && !handle.is_closed() {
             let action = receiver.recv_timeout(Duration::from_secs(2)).ok();
+            if let Err(error) = ui.check_exit() {
+                show_error(&format!("{error:#}"));
+            }
             if open_requested.swap(false, Ordering::Relaxed) {
                 if let Err(error) = open_home(&mut ui, &actions) {
                     show_error(&format!("{error:#}"));

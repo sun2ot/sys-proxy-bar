@@ -17,7 +17,7 @@ try {
         Set-Item "Env:AR_$suffix" "$ndk/llvm-ar.exe"
         Set-Item "Env:CARGO_TARGET_$($suffix.ToUpperInvariant())_LINKER" "$ndk/clang.exe"
         Set-Item "Env:CARGO_TARGET_$($suffix.ToUpperInvariant())_RUSTFLAGS" "-C link-arg=--target=${target}29 -C link-arg=--ld-path=$lld -C link-arg=-Wl,-z,max-page-size=16384"
-        cargo build --locked --release -p relay-android --target $target
+        cargo build --locked --release -p relay-android --no-default-features --features android --target $target --target-dir target
         if ($LASTEXITCODE) { throw "Rust build failed for $abi" }
         Copy-Item -Force "target/$target/release/librelay_android.so" "build/components/android/jniLibs/$abi/"
     }

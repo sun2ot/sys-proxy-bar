@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+windows = ["dep:windows-sys", "dep:zip"]
+linux = ["dep:libc"]
+android = ["dep:libc"]
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
@@ -20,8 +26,8 @@ url = "2"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="0.59", features=["Win32_Foundation","Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
-zip = { version = "2", default-features = false, features = ["deflate"] }
+windows-sys = { version = "0.59", optional = true, features=["Win32_Foundation","Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
+zip = { version = "2", optional = true, default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }

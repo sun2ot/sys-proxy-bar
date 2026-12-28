@@ -4,13 +4,13 @@ default-members = ["apps/windows"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.8"
+version = "0.2.9"
 edition = "2021"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
 anyhow = "1"
-relay-core = { path = "crates/core" }
+relay-core = { path = "crates/core", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

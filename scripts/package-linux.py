@@ -91,7 +91,7 @@ def main():
         f"Package: relay\nVersion: {version}\nArchitecture: amd64\n"
         "Maintainer: Relay maintainers <relay@localhost>\n"
         "Section: net\nPriority: optional\n"
-        "Depends: libc6 (>= 2.35), libcap2-bin, libgtk-4-1 (>= 4.14), "
+        "Depends: libc6 (>= 2.39), libgcc-s1, libcap2-bin, libgtk-4-1 (>= 4.14), fonts-noto-cjk, "
         "pkexec, polkit-kde-agent-1, python3 (>= 3.11), ca-certificates, "
         "kdialog, libkf6config-bin, libglib2.0-bin, gsettings-desktop-schemas, "
         "dbus-bin, xdg-utils, systemd, util-linux\n"

@@ -7,8 +7,12 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[dependencies]
-jni = "0.21"
+[features]
+default = []
+android = ["relay-core/android", "dep:jni"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", optional = true }
 relay-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

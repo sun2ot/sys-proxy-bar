@@ -64,7 +64,7 @@ for abi in "${abis[@]}"; do
     env "CC_$suffix=$clang" "AR_$suffix=$ndk/llvm-ar" \
         "CARGO_TARGET_${suffix^^}_LINKER=$clang" \
         "CARGO_TARGET_${suffix^^}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
-        cargo build --locked --release -p relay-android --target "$triple"
+        cargo build --locked --release -p relay-android --no-default-features --features android --target "$triple" --target-dir target
     cp "target/$triple/release/librelay_android.so" "$components/jniLibs/$abi/"
     unzip -p "$components/nsh/nsh.aar" "jni/$abi/libnsh.so" > "$components/jniLibs/$abi/libnsh.so"
 done
