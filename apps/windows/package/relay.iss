@@ -1,4 +1,4 @@
-; The install location is separate from the per-user RelayClient data directory.
+﻿; The install location is separate from the per-user RelayClient data directory.
 [Setup]
 AppId={{9B91E2E8-6D68-41CD-A8BC-5C3E9C54A5A4}
 AppName=Relay
@@ -23,12 +23,13 @@ LicenseFile={#PayloadDir}\LICENSE
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+Source: "inno-zh-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -64,7 +65,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if RelayIsRunning then
-    Result := CustomMessage('CloseRelay')
+    Result := CustomMessage('CloseRelay');
   if Result <> '' then
     Exit;
   if Pos(Lowercase(AddBackslash(ExpandConstant('{localappdata}\RelayClient'))),

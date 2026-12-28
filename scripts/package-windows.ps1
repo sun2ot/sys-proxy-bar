@@ -21,7 +21,7 @@ if (!$InnoSetupCompiler) {
         "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
-if (!$InnoSetupCompiler) { throw 'Install Inno Setup 6.3 or later, or specify -InnoSetupCompiler' }
+if (!$InnoSetupCompiler) { throw 'Install Inno Setup 6.5 or later, or specify -InnoSetupCompiler' }
 $version = [regex]::Match((Get-Content -LiteralPath "$root/Cargo.toml" -Raw), '(?m)^version\s*=\s*"([^"]+)"\s*$').Groups[1].Value
 if (!$version) { throw 'Relay version missing from Cargo.toml' }
 $output = New-Item -ItemType Directory -Force "$root/build"
