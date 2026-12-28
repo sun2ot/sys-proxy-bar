@@ -88,12 +88,15 @@ jobs:
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           rustup target add ${{ matrix.target }}
-          sdkmanager 'ndk;27.2.12479018'
+          curl -fsSL --retry 2 https://dl.google.com/android/repository/android-ndk-r27c-linux.zip -o "$RUNNER_TEMP/relay-ndk.zip"
+          echo "59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc  $RUNNER_TEMP/relay-ndk.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/relay-ndk.zip" -d "$RUNNER_TEMP"
+          echo "RELAY_CI_NDK=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
       - name: Build the selected JNI library
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          ndk="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          ndk="$RELAY_CI_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           suffix=${TARGET//-/_}
           clang="$ndk/${TARGET}29-clang"
           cargo tree --locked -p relay-android --no-default-features --features android --target "$TARGET" --depth 1
