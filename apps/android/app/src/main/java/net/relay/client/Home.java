@@ -335,7 +335,7 @@ public final class Home extends RelayActivity {
     setup.edit().putBoolean("tileRequested", true).apply();
     getSystemService(StatusBarManager.class).requestAddTileService(
         new ComponentName(this, VpnTile.class), "Relay VPN",
-        Icon.createWithResource(this, R.drawable.ic_stat_relay), getMainExecutor(), result -> {});
+        Icon.createWithResource(this, R.drawable.ic_stat_relay_disconnected), getMainExecutor(), result -> {});
   }
 
   @Override

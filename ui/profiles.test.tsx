@@ -39,3 +39,40 @@ test("profile import, selection and metadata edit use native commands", async ()
   await app.waitFor("text:订阅甲更名");
   expect(calls.some(c=>c.command==="profile-meta-save"&&c.params.name==="订阅甲更名"&&c.params.revision==="r1")).toBe(true);
 });
+
+test("profile context popup remains inside safe bounds, dismisses and reopens without selecting the profile", async () => {
+  for (const reducedMotion of [false, true]) {
+    const calls:string[]=[];
+    const profiles=[{id:"active",name:"当前配置",active:true,remote:true}, {id:"other",name:"测试配置",active:false,remote:true}];
+    const snapshot={status:{running:false,profiles},runtime:{mode:"rule",proxies:[]}};
+    const handlers={
+      "client.command":(value:unknown)=>{calls.push((value as {command:string}).command);return snapshot;},
+      "vpn.state":()=>({connected:false,state:"off"}),
+    };
+    const app=await open("./native.tsx",{platform:"android",width:320,height:650,safeArea:{top:24,bottom:24,left:0,right:0},fontScale:1.3,reducedMotion,host:{handlers}});
+    await app.press("label:配置");
+    await app.waitFor("label:测试配置");
+    await app.longPress("label:测试配置");
+    await app.waitFor("label:编辑 YAML");
+    const edit=app.layout("label:编辑 YAML")!;
+    expect(edit.x>=16&&edit.x+edit.width<=304).toBe(true);
+    expect(edit.y>=24&&edit.y+edit.height<=626).toBe(true);
+    expect(edit.clipped).toBe(false);
+    expect(calls.includes("profile-activate")).toBe(false);
+    await app.back();
+    await app.waitUntil(()=>!app.shows("label:编辑 YAML"));
+    await app.press("label:测试配置 更多");
+    await app.waitFor("label:删除");
+    expect(app.enabled("label:删除")).toBe(true);
+    await expect(app.press("label:工具")).rejects.toMatchObject({code:"ERR_NSH_TEST_COVERED"});
+    await app.back();
+    await app.waitUntil(()=>!app.shows("label:删除"));
+    await app.press("label:工具");
+    await app.waitFor("id:page-tools");
+    await app.press("label:配置");
+    await app.waitFor("label:测试配置");
+    expect(app.shows("label:删除")).toBe(false);
+    await app.press("label:测试配置");
+    expect(calls.includes("profile-activate")).toBe(true);
+  }
+});

@@ -210,6 +210,36 @@ impl Engine {
         Ok(self.api("GET", route).call()?.into_json()?)
     }
 
+    // Mihomo /connections returns memory cached by the streaming /memory API.
+    // Read the owned core process directly instead of blocking the snapshot
+    // on that stream (whose first value is deliberately zero).
+    #[cfg(windows)]
+    fn core_memory(&self) -> Option<u64> {
+        use std::{mem::size_of, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        let child = self.child.as_ref()?;
+        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let success = unsafe { GetProcessMemoryInfo(child.as_raw_handle(), &mut counters, size) };
+        (success != 0 && counters.WorkingSetSize != 0).then_some(counters.WorkingSetSize as u64)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn core_memory(&self) -> Option<u64> {
+        let child = self.child.as_ref()?;
+        let statm = fs::read_to_string(format!("/proc/{}/statm", child.id())).ok()?;
+        let resident_pages = statm.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+        let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        resident_pages
+            .checked_mul(page_size)
+            .filter(|bytes| *bytes != 0)
+    }
+
     fn runtime_logs(&self) -> Result<Vec<Value>> {
         let mut file = match File::open(self.dir.join("mihomo.log")) {
             Ok(file) => file,
@@ -275,7 +305,7 @@ impl Engine {
                     self.preview_error = Some(format!("{error:#}"));
                 }
             }
-            let (proxies, mode, rules, version) = if self.preview && self.core_alive() {
+            let (proxies, mode, rules, version, memory) = if self.preview && self.core_alive() {
                 let configs = self.core_json("/configs")?;
                 (
                     groups(
@@ -287,6 +317,7 @@ impl Engine {
                     configs["mode"].clone(),
                     self.core_json("/rules")?["rules"].clone(),
                     self.core_json("/version")?["version"].clone(),
+                    self.core_memory(),
                 )
             } else {
                 (
@@ -294,12 +325,13 @@ impl Engine {
                     json!(self.mode_override.as_deref().unwrap_or("rule")),
                     json!([]),
                     Value::Null,
+                    None,
                 )
             };
             return Ok(
                 json!({"proxies":proxies,"connections":[],"rules":rules,"logs":logs,
                 "traffic":{"up":null,"down":null,"uploadTotal":null,"downloadTotal":null},
-                "mode":mode,"version":version,"uptimeSeconds":null,"memory":null,
+                "mode":mode,"version":version,"uptimeSeconds":null,"memory":memory,
                 "proxyError":self.preview_error}),
             );
         }
@@ -314,7 +346,7 @@ impl Engine {
             "proxies":groups(&proxies,&providers,&configs["mode"], self.active_yaml())?,
             "connections":connections["connections"].as_array().cloned().unwrap_or_default(),
             "traffic":traffic, "mode":configs["mode"], "rules": rules["rules"],
-            "logs":logs,"version":version["version"],"memory":connections["memory"],
+            "logs":logs,"version":version["version"],"memory":self.core_memory(),
             "uptimeSeconds": self.started_at.map(|start|start.elapsed().as_secs()),
         }))
     }

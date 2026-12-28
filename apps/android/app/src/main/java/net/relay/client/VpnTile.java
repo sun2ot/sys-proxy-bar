@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.drawable.Icon;
 import android.net.VpnService;
 import android.os.Build;
 import android.service.quicksettings.Tile;
@@ -42,18 +43,22 @@ public final class VpnTile extends TileService {
     switch (state) {
       case CONNECTED:
         tile.setState(Tile.STATE_ACTIVE);
+        tile.setIcon(Icon.createWithResource(this, R.drawable.ic_stat_relay));
         tile.setSubtitle("已连接");
         break;
       case CONNECTING:
         tile.setState(Tile.STATE_UNAVAILABLE);
+        tile.setIcon(Icon.createWithResource(this, R.drawable.ic_stat_relay_connecting));
         tile.setSubtitle("正在连接");
         break;
       case DISCONNECTING:
         tile.setState(Tile.STATE_UNAVAILABLE);
+        tile.setIcon(Icon.createWithResource(this, R.drawable.ic_stat_relay_connecting));
         tile.setSubtitle("正在断开");
         break;
       default:
         tile.setState(Tile.STATE_INACTIVE);
+        tile.setIcon(Icon.createWithResource(this, Client.lastError.isEmpty() ? R.drawable.ic_stat_relay_disconnected : R.drawable.ic_stat_relay_error));
         tile.setSubtitle(Client.lastError.isEmpty() ? "已断开" : "请打开 Relay 检查");
     }
     tile.updateTile();

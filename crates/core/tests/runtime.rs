@@ -297,6 +297,9 @@ fn native_commands_use_real_mihomo() -> Result<()> {
         .canonicalize()?;
     let data = tempfile::tempdir()?;
     let mut engine = Engine::open(data.path().to_owned(), binary)?;
+    let empty = engine.native_command("snapshot", json!({}))?;
+    assert_eq!(empty["status"]["running"], false);
+    assert!(empty["runtime"]["memory"].is_null());
     engine.start()?;
     if embed_binary.is_some() {
         let panel = engine.panel();
@@ -325,7 +328,13 @@ fn native_commands_use_real_mihomo() -> Result<()> {
     assert!(ureq::post(&format!("{base}api/native-command"))
         .send_json(json!({"command":"snapshot","params":{}}))
         .is_err());
-    assert_eq!(native("snapshot", json!({}))?["status"]["running"], true);
+    let initial = native("snapshot", json!({}))?;
+    assert_eq!(initial["status"]["running"], true);
+    let memory = initial["runtime"]["memory"]
+        .as_u64()
+        .context("核心内存读取失败")?;
+    assert!(memory > 0);
+    println!("running core RSS: {memory} bytes");
     assert!(native("sync-settings", json!({})).is_err());
     let group = "测试组 / #+";
     let other = "A independent";
@@ -543,7 +552,13 @@ fn native_commands_use_real_mihomo() -> Result<()> {
         native("profile-read", json!({"id":created["profiles"][0]["id"]}))?["yaml"],
         yaml
     );
-    native("stop", json!({}))?;
+    let stopped = native("stop", json!({}))?;
+    assert_eq!(stopped["status"]["running"], false);
+    let memory = stopped["runtime"]["memory"]
+        .as_u64()
+        .context("预览核心内存读取失败")?;
+    assert!(memory > 0);
+    println!("preview core RSS: {memory} bytes");
     assert_eq!(native("start", json!({}))?["runtime"]["mode"], "direct");
     assert_eq!(native("mode-set", json!({"mode":"rule"}))?["mode"], "rule");
     assert!(native("mode-set", json!({"mode":"invalid"})).is_err());

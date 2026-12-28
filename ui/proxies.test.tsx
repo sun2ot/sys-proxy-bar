@@ -1,6 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import type { ProxyGroup } from "./proxies";
 
+const tabStorage={"relay-proxy-style":JSON.stringify({style:"tab"})};
+
 type Request = { command: string; params: Record<string, unknown> };
 
 function relay(longNames = false, running = true) {
@@ -61,7 +63,7 @@ function relay(longNames = false, running = true) {
 
 test("rule tabs and the all-groups selector keep independent selections and real delay operations", async () => {
   const host = relay();
-  const app = await open("./native.tsx", {platform: "android", width: 360, height: 700, host: {handlers: host.handlers}});
+  const app = await open("./native.tsx", {platform: "android", width: 360, height: 700, storage:tabStorage, host: {handlers: host.handlers}});
   await app.press("label:代理");
   await app.waitFor("text:视频·慢线");
   expect(app.shows("text:GLOBAL")).toBe(false);
@@ -92,10 +94,13 @@ test("rule tabs and the all-groups selector keep independent selections and real
 
   await app.press("label:代理组 流媒体");
   expect(app.accessibility("id:proxy-card-视频·快线")!.selected).toBe(true);
-  await app.press("label:节点排序");
+  await app.press("label:代理显示选项");
+  await app.press("label:排序");
   await app.press("label:延迟排序");
   expect(app.layout("id:proxy-card-视频·快线")!.x).toBeLessThan(app.layout("id:proxy-card-视频·慢线")!.x);
-  await app.press("label:切换节点布局");
+  await app.press("label:代理显示选项");
+  await app.press("label:布局");
+  await app.press("label:宽松布局");
   expect(app.layout("id:proxy-card-视频·快线")!.y).toBeLessThan(app.layout("id:proxy-card-视频·慢线")!.y);
 
   const touch = async (x: number, y: number) => app.touch([{id: 1, actions: [
@@ -113,7 +118,7 @@ test("rule tabs and the all-groups selector keep independent selections and real
 
 test("mode-specific groups, automatic preference, and readonly results are not fake selectors", async () => {
   const host = relay();
-  const app = await open("./native.tsx", {platform: "linux", width: 1100, height: 720, host: {handlers: host.handlers}});
+  const app = await open("./native.tsx", {platform: "linux", width: 1100, height: 720, storage:tabStorage, host: {handlers: host.handlers}});
   await app.press("label:代理");
   await app.waitFor("text:视频·慢线");
   await app.press("label:代理组 自动选择");
@@ -141,7 +146,7 @@ test("mode-specific groups, automatic preference, and readonly results are not f
 test("long group names leave a visible picker, bounded horizontal tabs, and independently reachable nodes at narrow Android widths", async () => {
   for (const width of [320,393]) {
     const host = relay(true, false);
-    const app = await open("./native.tsx", {platform: "android", width, height: 700, fontScale: 1.3, host: {handlers: host.handlers}});
+    const app = await open("./native.tsx", {platform: "android", width, height: 700, fontScale: 1.3, storage:tabStorage, host: {handlers: host.handlers}});
     await app.press("label:代理");
     await app.waitFor("label:代理组 长代理组名称用于验证窄屏切换-1");
     const strip = app.layout("id:proxy-group-tabs")!;
@@ -197,4 +202,78 @@ test("long group names leave a visible picker, bounded horizontal tabs, and inde
     expect(host.commands.filter(c => c.command === "proxy-select").length).toBe(1);
     expect(host.commands.some(c=>c.command==="start")).toBe(false);
   }
+});
+
+test("proxy overflow contains real FlClash hierarchy and list style preserves group-specific operations",async()=>{
+  const host=relay(false,false);
+  const app=await open("./native.tsx",{platform:"android",width:393,height:780,host:{handlers:host.handlers}});
+  await app.press("label:代理");
+  await app.waitFor("id:proxy-card-视频·慢线");
+  expect(app.shows("label:代理组 工作")).toBe(true);
+  expect(app.shows("id:proxy-card-工作·备用")).toBe(false);
+  expect(app.shows("text:默认")).toBe(false);
+  expect(app.shows("text:列表")).toBe(false);
+  await app.press("label:代理显示选项");
+  await app.waitFor("label:排序");
+  expect(app.shows("label:风格")).toBe(true);
+  expect(app.shows("label:图标样式")).toBe(true);
+  expect(app.shows("label:名称排序")).toBe(false);
+  await app.press("label:排序");
+  await app.waitFor("label:名称排序");
+  expect(app.accessibility("label:默认排序")?.checked).toBe("true");
+  await app.press("label:延迟排序");
+  expect(app.layout("id:proxy-card-视频·快线")!.x).toBeLessThan(app.layout("id:proxy-card-视频·慢线")!.x);
+  await app.press("label:代理显示选项");
+  await app.press("label:隐藏超时代理");
+  expect(app.shows("id:proxy-card-视频·旧线")).toBe(false);
+  await app.press("label:代理组 工作");
+  await app.waitFor("id:proxy-card-工作·备用");
+  await app.press("label:测试节点 工作·备用");
+  await app.waitFor("text:64 ms");
+  expect(host.commands.find(c=>c.command==="proxy-node-delay")?.params).toEqual({group:"工作",name:"工作·备用"});
+  expect(host.commands.some(c=>c.command==="proxy-select")).toBe(false);
+  expect(app.accessibility("id:proxy-card-工作·现用")?.selected).toBe(true);
+  await app.press("id:proxy-card-工作·备用");
+  expect(host.commands.find(c=>c.command==="proxy-select")?.params).toEqual({group:"工作",name:"工作·备用"});
+  await app.press("label:折叠分组 工作");
+  expect(app.shows("id:proxy-card-工作·备用")).toBe(false);
+  await app.press("label:代理显示选项");
+  await app.press("label:风格");
+  await app.press("text:标签页");
+  expect(app.shows("id:proxy-group-tabs")).toBe(true);
+  await app.press("label:代理显示选项");
+  expect(app.shows("label:图标样式")).toBe(false);
+  await app.back();
+  expect(JSON.parse(app.storage()["relay-proxy-style"])).toEqual({style:"tab",sort:"delay",layout:"standard",size:"standard",iconStyle:"filled",hideTimeout:true});
+});
+
+test("desktop submenu density, size, icon style and saved preferences affect actual list layout",async()=>{
+  const host=relay();
+  const app=await open("./native.tsx",{platform:"windows",width:1050,height:760,reducedMotion:true,host:{handlers:host.handlers}});
+  await app.press("label:代理");
+  await app.waitFor("id:proxy-card-视频·慢线");
+  const initialWidth=app.layout("id:proxy-card-视频·慢线")!.width;
+  const initialHeight=app.layout("id:proxy-card-视频·慢线")!.height;
+  await app.press("label:代理显示选项");
+  await app.press("label:布局");
+  const choice=app.layout("label:宽松布局")!;
+  expect(choice.x>=0&&choice.x+choice.width<=1050).toBe(true);
+  await app.press("label:宽松布局");
+  expect(app.layout("id:proxy-card-视频·慢线")!.width).toBeGreaterThan(initialWidth);
+  await app.press("label:代理显示选项");
+  await app.press("label:尺寸");
+  await app.press("label:紧凑尺寸");
+  expect(app.layout("id:proxy-card-视频·慢线")!.height).toBeLessThan(initialHeight);
+  await app.press("label:代理显示选项");
+  await app.press("label:图标样式");
+  await app.press("text:隐藏");
+  expect(app.shows("text:流")).toBe(false);
+  await app.press("label:代理组 工作");
+  await app.waitFor("id:proxy-card-工作·备用");
+  await app.press("label:测试延迟 工作");
+  await app.waitFor("text:53 ms");
+  expect(host.commands.find(c=>c.command==="proxy-delay")?.params).toEqual({group:"工作"});
+  await app.press("label:定位当前节点 工作");
+  expect(host.commands.some(c=>c.command==="proxy-select")).toBe(false);
+  expect(JSON.parse(app.storage()["relay-proxy-style"])).toEqual({style:"list",sort:"default",layout:"loose",size:"compact",iconStyle:"hidden",hideTimeout:false});
 });

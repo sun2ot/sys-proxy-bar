@@ -1,5 +1,6 @@
 import { pagePadding } from "./chrome";
-import { Canvas, Clipboard, computed, effect, host, Image, List, reduceMotion, signal, Storage, Text, untracked, View } from "nsh";
+import { popupMotion } from "./popup-motion";
+import { Canvas, Clipboard, computed, effect, host, Image, List, signal, Storage, Text, untracked, View } from "nsh";
 import { AlertDialog, Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { palette } from "./theme";
 
@@ -26,7 +27,7 @@ const row = "flex-row items-center min-h-[72px] px-4 gap-3";
 const iconClass = "w-10 h-11 rounded-full items-center justify-center active:opacity-65 shrink-0";
 const action = "min-h-11 px-4 rounded-full justify-center items-center active:opacity-70";
 const menuRow = "flex-row items-center gap-3 min-h-11 px-3 rounded-xl active:bg-muted";
-const popup = "rounded-[20px] bg-card p-1.5 min-w-[200px] shadow-lg transition-all duration-150";
+const popup = "rounded-[24px] corner-squircle bg-card p-2 min-w-[200px]";
 const packagePattern = /^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/;
 const icons = new Map<string, Promise<string>>();
 const currentList = () => policy().preferredMode === "ALLOW" ? policy().allowed : policy().excluded;
@@ -204,8 +205,7 @@ export function AccessHeaderActions(props: AccessProps) {
   const pane=signal<"root"|"settings"|"actions">("root");
   return <View class="flex-row items-center">
     {accessDirty() ? iconButton("保存访问控制", "check", () => void save(props), disabled()) : null}
-    <Menu align="end" placement="bottom" offset={8} margin={12} presentation="popover" popupClass={popup}
-      popupStartingClass={reduceMotion()?"":"opacity-0 scale-95"} popupEndingClass={reduceMotion()?"":"opacity-0 scale-95"}
+    <Menu align="end" placement="bottom" offset={8} margin={16} presentation="popover" popupClass={popup} {...popupMotion()}
       onOpenChange={({open})=>{if(!open)pane.set("root");}}
       trigger={iconButton("访问控制选项", "more", () => {}, disabled())}>
       {pane()==="root" ? <>

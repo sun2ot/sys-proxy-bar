@@ -3,6 +3,8 @@ mod dns;
 mod exit_ip;
 #[cfg(windows)]
 mod job;
+#[cfg(windows)]
+pub use job::Job;
 mod native;
 mod network;
 pub use network::NetworkSettings;
@@ -194,6 +196,10 @@ impl Engine {
     }
     pub fn running(&mut self) -> bool {
         !self.preview && self.core_alive()
+    }
+
+    pub fn failed(&mut self) -> bool {
+        self.start_error.is_some() || (self.started_at.is_some() && !self.running())
     }
 
     fn core_alive(&mut self) -> bool {

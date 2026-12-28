@@ -53,8 +53,9 @@ def main():
         ("usr/bin/relay", (package / "relay").read_text(encoding="utf-8").encode(), 0o755),
         ("usr/lib/relay/relay-helper", (package / "relay-helper").read_text(encoding="utf-8").encode(), 0o755),
         ("usr/lib/systemd/user/relay.service", (package / "relay.service").read_bytes(), 0o644),
-        ("usr/share/applications/relay.desktop", (package / "relay.desktop").read_bytes(), 0o644),
-        ("usr/share/icons/hicolor/scalable/apps/relay.svg", (package / "relay.svg").read_bytes(), 0o644),
+        ("usr/share/applications/net.relay.client.desktop", (package / "relay.desktop").read_bytes(), 0o644),
+        ("usr/share/icons/hicolor/scalable/apps/relay.svg", (root / "assets/icons/relay-app.svg").read_bytes(), 0o644),
+        ("usr/share/icons/hicolor/scalable/apps/net.relay.client.svg", (root / "assets/icons/relay-app.svg").read_bytes(), 0o644),
         (
             "usr/share/polkit-1/actions/org.relay.client.policy",
             (package / "org.relay.client.policy").read_bytes(),

@@ -188,11 +188,11 @@ function go(next: Page, pop=false) {
   const fresh=getPageMotion(next);
   const activeLayers=visibleLayers();
   const direction=route?(pop?-1:1):(nav.findIndex(item=>item.page===next)>=nav.findIndex(item=>item.page===from)?1:-1);
-  const width=windowSize().width;
+  const width=windowSize().width-(wide()?210:0);
   const slide=!route&&tabAnimation()==="slide";
   if(!visited().includes(next))visited.set([...visited(),next]);
   notice.set("");
-  if(reduceMotion()||(!route&&wide())) {
+  if(reduceMotion()) {
     page.set(next); visibleLayers.set([next]); fresh.opacity.set(1);fresh.offset.set(0);fresh.scale.set(1);
     for(const value of activeLayers)if(value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
   } else {
@@ -205,7 +205,7 @@ function go(next: Page, pop=false) {
     for(const value of activeLayers) {
       if(value===next)continue;
       const motion=getPageMotion(value);
-      tasks.push(motion.opacity.timing(0,{duration,easing}));
+      tasks.push(motion.opacity.timing(slide?1:0,{duration,easing}));
       tasks.push(motion.offset.timing(slide?-direction*width:0,{duration,easing}));
       tasks.push(motion.scale.timing(route?(pop?.86:.96):1,{duration,easing}));
     }
@@ -213,10 +213,11 @@ function go(next: Page, pop=false) {
     void Promise.all(tasks).then(()=>{
       if(turn!==pageTurn)return;
       visibleLayers.set([next]);
-      for(const value of activeLayers)if(value!==next){getPageMotion(value).offset.set(0);getPageMotion(value).scale.set(1);}
+      for(const value of activeLayers)if(value!==next){getPageMotion(value).opacity.set(0);getPageMotion(value).offset.set(0);getPageMotion(value).scale.set(1);}
     });
   }
   if(next==="dashboard")void checkExit();
+  if(next==="connections")void refresh();
 }
 function back() {
   if(page()==="access" && accessDirty()){void confirmAccessExit(accessProps).then(ok=>{if(ok)back();});return;}
@@ -224,7 +225,7 @@ function back() {
   if(!history.length){go("dashboard",true);return;}
   stack.set(history.slice(0,-1));go(history[history.length-1],true);
 }
-function isTop(value: Page) { return nav.some(item => item.page === value) || (wide() && value === "connections"); }
+function isTop(value: Page) { return nav.some(item => item.page === value); }
 function navSelected(value: Page) {
   const root=isTop(page())?page():stack().find(isTop)??"tools";
   return root===value;
@@ -260,6 +261,7 @@ function Glyph(props: { name: string; tone?: string; size?: string }) {
       case "file": path([[6,3],[14,3],[19,8],[19,21],[6,21],[6,3]]);path([[14,3],[14,8],[19,8]]);path([[9,12],[16,12]]);path([[9,16],[16,16]]);break;
       case "tools": cx.beginPath();cx.roundRect(3,8,18,12,3);cx.stroke();path([[8,8],[8,4],[16,4],[16,8]]);path([[3,13],[21,13]]);cx.fillRect(10,11,4,4);break;
       case "connections": circle(12,4,2);circle(4,19,2);circle(20,19,2);path([[11,6],[5,17]]);path([[13,6],[19,17]]);path([[6,19],[18,19]]);break;
+      case "memory": cx.beginPath();cx.roundRect(5,5,14,14,2);cx.stroke();cx.beginPath();cx.roundRect(9,9,6,6,1);cx.stroke();for(const v of [8,12,16]){path([[v,2],[v,5]]);path([[v,19],[v,22]]);path([[2,v],[5,v]]);path([[19,v],[22,v]]);}break;
       case "rules": path([[5,5],[19,5],[19,19],[5,19],[5,5]]);for(const y of [9,12,15]) { cx.fillRect(8,y-1,2,2); path([[12,y],[16,y]]); } break;
       case "logs": for (const y of [6,12,18]) path([[4,y],[20,y]]);break;
       case "settings": circle(12,12,4);circle(12,12,9);for(let i=0;i<8;i++){ const t=i*Math.PI/4;path([[12+9*Math.cos(t),12+9*Math.sin(t)],[12+11*Math.cos(t),12+11*Math.sin(t)]]); }break;
@@ -360,9 +362,9 @@ function DashboardProfileCard() {
   const total=()=>usage()?.total??0;
   const used=()=>(usage()?.upload??0)+(usage()?.download??0);
   const canShowUsage=()=>total()>0&&usage()?.upload!=null&&usage()?.download!=null;
-  return <View testID="dashboard-profile-card" class={card+" min-w-0 overflow-hidden"}>
-    <View class={line}>
-      <Button accessibilityLabel="配置管理" class={row+" flex-1 min-w-0 h-10"} onPress={()=>go("profiles")}><Label text="配置" glyph="file"/><View class="flex-1"/><Glyph name="chevron"/></Button>
+  return <View testID="dashboard-profile-card" class={card+" min-w-0 overflow-hidden"+(wide()?" flex-1":"")}>
+    <View class={line+" min-h-11"}>
+      <Button accessibilityLabel="配置管理" class={row+" flex-1 min-w-0 h-11"} onPress={()=>go("profiles")}><Label text="配置" glyph="file"/><View class="flex-1"/><Glyph name="chevron"/></Button>
       {profile()?.remote?<IconAction glyph="refresh" label="更新订阅" disabled={busy()} onPress={async()=>{
         const id=profile()?.id;
         if(!id)return;
@@ -385,8 +387,8 @@ function DashboardProfileCard() {
 }
 function DashboardGroupsCard() {
   const shortLabel=(name:string)=>Array.from(name.trim()).slice(0,1).join("")||"◎";
-  return <View testID="dashboard-groups-card" class={card+" min-w-0 overflow-hidden"}>
-    <Button accessibilityLabel="查看代理组" class={line+" min-h-10"} onPress={()=>go("proxies")}><Label text="代理组" glyph="globe"/><Glyph name="chevron"/></Button>
+  return <View testID="dashboard-groups-card" class={card+" min-w-0 overflow-hidden"+(wide()?" flex-1":"")}>
+    <Button accessibilityLabel="查看代理组" class={line+" min-h-11"} onPress={()=>go("proxies")}><Label text="代理组" glyph="globe"/><Glyph name="chevron"/></Button>
     {groups().length?<View class={line+" flex-none min-w-0"}>
       <Button class="flex-row flex-1 min-w-0 items-end gap-1" onPress={()=>go("proxies")}><Text testID="dashboard-group-count" class={"text-[32px] font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{String(groups().length)}</Text><Text class={"text-sm mb-1 "+muted}>个</Text></Button>
       <View class="flex-row items-center gap-1 shrink-0" testID="dashboard-group-badges">
@@ -405,10 +407,10 @@ function Dashboard() {
     {isAndroid?null:wide()?<View class="flex-row gap-3 flex-none"><View class="flex-1 min-w-0"><SwitchRow label="系统代理" checked={desktopState().proxy??false} disabled={busy()} onPress={()=>toggleDesktop("proxy")}/></View><View class="flex-1 min-w-0"><SwitchRow label="TUN" checked={desktopState().tun??status().tun??false} disabled={busy()} onPress={()=>toggleDesktop("tun")}/></View></View>:<>
       <View class="flex-none w-full"><SwitchRow label="系统代理" checked={desktopState().proxy??false} disabled={busy()} onPress={()=>toggleDesktop("proxy")}/></View><View class="flex-none w-full"><SwitchRow label="TUN" checked={desktopState().tun??status().tun??false} disabled={busy()} onPress={()=>toggleDesktop("tun")}/></View>
     </>}
-    {wide()?<View class="flex-row flex-none gap-3"><View class="flex-1 min-w-0"><DashboardProfileCard/></View><View class="flex-1 min-w-0"><DashboardGroupsCard/></View></View>:<>
+    {wide()?<View class="flex-row items-stretch flex-none gap-3"><View class="flex-1 min-w-0"><DashboardProfileCard/></View><View class="flex-1 min-w-0"><DashboardGroupsCard/></View></View>:<>
       <View class="flex-none w-full min-w-0"><DashboardProfileCard/></View><View class="flex-none w-full min-w-0"><DashboardGroupsCard/></View>
     </>}
-    {desktop?<View class={card+" "+line+" flex-none"}><Label text="核心内存" glyph="rules"/><Text class={"text-xl font-bold "+ink}>{formatBytes(runtime().memory||undefined)}</Text></View>:null}
+    <View testID="core-memory-card" class={card+" "+line+" flex-none"}><Label text="核心内存" glyph="memory"/><Text testID="core-memory-value" class={"text-xl font-bold "+ink}>{formatBytes(runtime().memory)}</Text></View>
     {desktop?<Button class={card+" "+line+" flex-none"} onPress={()=>go("connections")}><Label text="活动连接" glyph="connections"/><Text class={"font-bold "+accent}>{runtime().connections?.length??0}</Text></Button>:null}
   </Scroll>;
 }
@@ -477,12 +479,12 @@ function Nav() {
     if(reduceMotion())visibility.set(+next);
     else void visibility.timing(+next,{duration:300,easing:next?[0,.0,.2,1]:[.4,0,1,1]});
   });
-  const items=()=>wide()?[...nav.slice(0,3),{page:"connections" as Page,label:"活动连接",glyph:"connections"},nav[3]]:nav;
+  const items=nav;
   const lensWidth=()=>Math.max(0,(width()-8)/4);
   const availableWidth=()=>Math.max(0,windowSize().width-safeArea().left-safeArea().right);
   return wide()?<View testID="main-navigation" class="w-[210px] gap-2 p-3" style={{backgroundColor:palette().block+(preferences().sidebarBlur?"d9":"ff"),backdropFilter:preferences().sidebarBlur?"blur(16px)":undefined}}>
     <Text class={"text-xl font-semibold p-3 "+ink}>Relay</Text>
-    {items().map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={true}/>)}
+    {items.map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={true}/>)}
   </View>:<View testID="navigation-chrome" class="absolute bottom-0 left-0 right-0 items-center" accessibilityElementsHidden={!shown()}
     style={{paddingBottom:safeArea().bottom+(preferences().floating?12:0),
       backgroundColor:preferences().floating?"transparent":palette().surface,
@@ -495,7 +497,7 @@ function Nav() {
         backdropFilter:preferences().floating&&preferences().glass!=="none"?`blur(${preferences().glass==="ultra"?24:12}px)`:undefined}}
       onLayout={({bounds})=>width.set(bounds.size.width)}>
       <View testID="dock-selection" class="absolute top-1 left-1 h-[54px] rounded-full bg-accent" style={{width:lensWidth(),pointerEvents:"none",transform:[{translateX:position.mul(lensWidth())}]}}/>
-      {items().map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={false}/>)}
+      {items.map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={false}/>)}
     </View>
   </View>;
 }
@@ -524,7 +526,7 @@ function Screen(props: { value: Page }) {
     {!overlaysHeader()?heading():null}
     <PageChrome.Provider value={chrome}>
       <View class="flex-1 min-h-0">
-    {props.value === "dashboard" ? <Dashboard/> : props.value === "proxies" ? <Proxies/> : props.value === "profiles" ? <Profiles/> : props.value === "tools" ? <ToolsPage {...toolProps}/> : props.value === "connections" ? <RequestsPage {...requestProps}/> : props.value === "logs" ? <LogsPage {...requestProps} logs={()=>runtime().logs??[]} active={()=>page()==="logs"}/> : props.value === "rules" ? <RulesPage {...toolProps}/> : props.value === "edit" ? <Edit/> : props.value === "access" ? <AccessPage {...accessProps} active={()=>page()==="access"}/> : <ToolSettingsPage {...toolProps} value={props.value}/>}
+    {props.value === "dashboard" ? <Dashboard/> : props.value === "proxies" ? <Proxies/> : props.value === "profiles" ? <Profiles/> : props.value === "tools" ? <ToolsPage {...toolProps}/> : props.value === "connections" ? <RequestsPage {...requestProps} active={()=>page()==="connections"}/> : props.value === "logs" ? <LogsPage {...requestProps} logs={()=>runtime().logs??[]} active={()=>page()==="logs"}/> : props.value === "rules" ? <RulesPage {...toolProps}/> : props.value === "edit" ? <Edit/> : props.value === "access" ? <AccessPage {...accessProps} active={()=>page()==="access"}/> : <ToolSettingsPage {...toolProps} value={props.value}/>}
       </View>
     </PageChrome.Provider>
     {overlaysHeader()?<View class="absolute top-0 left-0 right-0" style={{pointerEvents:"box-none",zIndex:10}}>{heading()}</View>:null}

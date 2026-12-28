@@ -72,6 +72,33 @@ function Open-FromTray {
     }
 }
 
+function RelayLifetimeExists {
+    try {
+        $mutex = [Threading.Mutex]::OpenExisting('Local\RelayClientLifecycle')
+        $mutex.Dispose()
+        return $true
+    } catch [Threading.WaitHandleCannotBeOpenedException] {
+        return $false
+    }
+}
+
+function Invoke-TrayMenuCommand([int]$Command) {
+    # The native popup menu uses WM_COMMAND (3 = system proxy, 5 = Exit).
+    if (![RelayWindowSmoke]::PostMessage($tray,0x111,[IntPtr]$Command,[IntPtr]::Zero)) {
+        throw "Could not invoke real Relay tray menu command $Command"
+    }
+}
+
+function Wait-RelayExited([string]$Description) {
+    Wait-Until $Description {
+        !(Get-Process Relay,Relay-ui,mihomo -ErrorAction SilentlyContinue) -and !(RelayLifetimeExists)
+    } | Out-Null
+}
+
+function Run-Installer {
+    return Start-Process $setup -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$install+'"') -Wait -PassThru
+}
+
 function Test-MinimizeAndRestore([IntPtr]$Window,[string]$Source,[scriptblock]$Activate) {
     [void][RelayWindowSmoke]::ShowWindowAsync($Window,6)
     Wait-Until "minimized $Source" { [RelayWindowSmoke]::IsIconic($Window) } | Out-Null
@@ -82,7 +109,7 @@ function Test-MinimizeAndRestore([IntPtr]$Window,[string]$Source,[scriptblock]$A
     Write-Host "Native dashboard restored from $Source"
 }
 
-$installer = Start-Process $setup -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$install+'"') -Wait -PassThru
+$installer = Run-Installer
 if ($installer.ExitCode -ne 0) { throw "Installer failed: $($installer.ExitCode)" }
 $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Relay.lnk'
 $log = Join-Path $data 'ui-startup.log'
@@ -98,6 +125,11 @@ try {
     $window = Wait-Until 'visible installed NSH main window' { Find-RelayMain }
     Wait-Until 'real host snapshot from installed UI' { (SnapshotCount) -ge 1 } | Out-Null
     Write-Host "Visible native UI and real host snapshot verified (HWND $window)"
+    if (!(RelayLifetimeExists)) { throw 'Installer lifecycle marker missing while Relay is running' }
+    $blocked = Run-Installer
+    if ($blocked.ExitCode -eq 0) { throw 'Installer replaced an active application' }
+    if (![RelayWindowSmoke]::IsWindowVisible($window)) { throw 'Refused upgrade closed the active UI' }
+    Write-Host 'Running application prevented in-place upgrade without force-closing it'
 
     Test-MinimizeAndRestore $window 'tray activation' { Open-FromTray }
     Test-MinimizeAndRestore $window 'Start Menu shortcut' { Start-Process $shortcut }
@@ -122,10 +154,39 @@ try {
         Write-Host 'Close/reopen of the previously connected native UI process verified'
     }
 
-    # Stop the actual host before disrupting installed bytecode so an existing
-    # NSH instance cannot make this startup-failure regression a false pass.
-    [void][RelayWindowSmoke]::PostMessage($tray,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-    Wait-Until 'normal shutdown before failure injection' { !(Get-Process Relay,Relay-ui,mihomo -ErrorAction SilentlyContinue) } | Out-Null
+    # Exercise the actual tray Exit command with the system proxy enabled.
+    # This is a disposable user, not a daily-use Windows session.
+    $proxySnapshot = Join-Path $data 'system-proxy.json'
+    Invoke-TrayMenuCommand 3
+    Wait-Until 'owned WinINet proxy snapshot' { Test-Path $proxySnapshot } | Out-Null
+    Invoke-TrayMenuCommand 5
+    Wait-RelayExited 'Exit reaps launcher, renderer, Mihomo and releases installer guard'
+    if (Test-Path $proxySnapshot) { throw 'Exit failed to restore owned system proxy' }
+    $marker = Join-Path $data 'installer-smoke-preserve-user-data.txt'
+    Set-Content -LiteralPath $marker -Value 'preserved'
+    $installer = Run-Installer
+    if ($installer.ExitCode -ne 0) { throw "Upgrade after clean exit failed: $($installer.ExitCode)" }
+    if ((Get-Content -LiteralPath $marker) -ne 'preserved') { throw 'Upgrade lost user data' }
+    $before = SnapshotCount
+    Start-Process $shortcut
+    $tray = Wait-Until 'tray after in-place upgrade' {
+        $h = [RelayWindowSmoke]::Find('RelayClientTray','RelayClientTray',0,$false)
+        if ($h -ne [IntPtr]::Zero) { $h }
+    }
+    $window = Wait-Until 'fresh renderer after in-place upgrade' { Find-RelayMain }
+    Wait-Until 'fresh real host IPC after in-place upgrade' { (SnapshotCount) -gt $before } | Out-Null
+    Write-Host 'Normal Exit and in-place upgrade preserve data and launch freshly connected UI'
+
+    # Also exercise abnormal host termination. Its owned Job Objects should
+    # terminate the UI and core; this simulates a host crash in the disposable test only.
+    $launcherPid = (Get-Process Relay).Id
+    Wait-Until 'core present before simulated host crash' { Get-Process mihomo -ErrorAction SilentlyContinue } | Out-Null
+    Stop-Process -Id $launcherPid -Force
+    Wait-RelayExited 'host crash leaves no orphan renderer or core'
+    $tray = [IntPtr]::Zero
+    Write-Host 'Host crash also released all supervised processes'
+
+    # No older UI may absorb single-instance activation while testing startup errors.
     Move-Item -LiteralPath $bundle -Destination $missing
     Start-Process $shortcut
     $tray = Wait-Until 'real tray host with missing bundle' {
@@ -159,8 +220,8 @@ try {
         $bitmap.Save($destination)
     } finally { $graphics.Dispose(); $bitmap.Dispose() }
     Write-Host "Native dashboard screenshot: $destination"
-    [void][RelayWindowSmoke]::PostMessage($tray,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-    Wait-Until 'normal tray, UI and core shutdown' { !(Get-Process Relay,Relay-ui,mihomo -ErrorAction SilentlyContinue) } | Out-Null
+    Invoke-TrayMenuCommand 5
+    Wait-RelayExited 'normal tray, UI and core shutdown'
 } finally {
     if (Test-Path $missing) { Move-Item -LiteralPath $missing -Destination $bundle }
     if ($tray -ne [IntPtr]::Zero) { [void][RelayWindowSmoke]::PostMessage($tray,0x10,[IntPtr]::Zero,[IntPtr]::Zero) }
