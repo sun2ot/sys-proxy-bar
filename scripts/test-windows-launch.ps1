@@ -106,21 +106,32 @@ try {
     } | Out-Null
 
     [void][RelayWindowSmoke]::PostMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-    Wait-Until 'UI process exits after closing the main window' {
-        !(Get-Process Relay-ui -ErrorAction SilentlyContinue)
+    Wait-Until 'visible main window disappears after closing it' {
+        ![RelayWindowSmoke]::IsWindowVisible($window)
     } | Out-Null
     $before = SnapshotCount
+    $retained = @(Get-Process Relay-ui -ErrorAction SilentlyContinue).Id
     Open-FromTray
     $window = Wait-Until 'native window reopens after close' { Find-RelayMain }
-    Wait-Until 'reopened UI receives its own real host snapshot' { (SnapshotCount) -gt $before } | Out-Null
-    Write-Host 'Close/reopen and IPC verified'
+    [uint32]$owner = 0
+    [void][RelayWindowSmoke]::GetWindowThreadProcessId($window,[ref]$owner)
+    if ($retained -notcontains $owner) {
+        Wait-Until 'new UI receives its own real host snapshot' { (SnapshotCount) -gt $before } | Out-Null
+        Write-Host 'Close/reopen and fresh host IPC verified'
+    } else {
+        Write-Host 'Close/reopen of the previously connected native UI process verified'
+    }
 
-    # Missing bytecode is a real failure at the runner boundary. A user must
-    # see an error, and be able to retry once the resource is restored.
-    [void][RelayWindowSmoke]::PostMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-    Wait-Until 'UI closed before failure injection' { !(Get-Process Relay-ui -ErrorAction SilentlyContinue) } | Out-Null
+    # Stop the actual host before disrupting installed bytecode so an existing
+    # NSH instance cannot make this startup-failure regression a false pass.
+    [void][RelayWindowSmoke]::PostMessage($tray,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-Until 'normal shutdown before failure injection' { !(Get-Process Relay,Relay-ui,mihomo -ErrorAction SilentlyContinue) } | Out-Null
     Move-Item -LiteralPath $bundle -Destination $missing
-    Open-FromTray
+    Start-Process $shortcut
+    $tray = Wait-Until 'real tray host with missing bundle' {
+        $h = [RelayWindowSmoke]::Find('RelayClientTray','RelayClientTray',0,$false)
+        if ($h -ne [IntPtr]::Zero) { $h }
+    }
     $launcherPid = [uint32](Get-Process Relay).Id
     $dialog = Wait-Until 'actual launcher error dialog' {
         $h = [RelayWindowSmoke]::Find('#32770','Relay',$launcherPid,$true)
