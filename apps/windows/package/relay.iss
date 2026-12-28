@@ -21,6 +21,8 @@ CloseApplications=no
 RestartApplications=no
 LicenseFile={#PayloadDir}\LICENSE
 
+; ChineseSimplified.isl: kira-96/Inno-Setup-Chinese-Simplified-Translation
+; commit 1ff90acc4ed4aee82b1cda43253243deee3daed4 (MIT, see inno-zh-LICENSE.txt).
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
