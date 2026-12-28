@@ -1,9 +1,10 @@
-param([string]$Python = 'python')
+param([string]$Python = 'python', [string]$LinuxUiBinary = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Push-Location $root
 try {
     & "$PSScriptRoot/components.ps1" linux
+    & "$PSScriptRoot/build-desktop-ui.ps1" -Platform linux -LinuxUiBinary $LinuxUiBinary
     if ($IsWindows) {
         $tooling = Join-Path $root 'build/tooling'
         $zig = Join-Path $tooling 'zig-x86_64-windows-0.14.1/zig.exe'

@@ -1,0 +1,105 @@
+import { expect, open, test } from "nsh/test";
+
+type Request = { command:string; params:Record<string,unknown> };
+function fixtures() {
+  const commands:Request[]=[];
+  const exports:string[]=[];
+  const common={metadata:{host:"same.fixture.invalid",destinationIP:"203.0.113.12",destinationPort:"443",sourceIP:"192.0.2.9",sourcePort:"57603",network:"tcp",type:"Tun",process:"Browser"},rule:"DomainSuffix",rulePayload:"fixture.invalid",chains:["Node A","Proxy group"],start:"2026-12-28T06:50:00Z",upload:1024,download:4096};
+  let connections=[{...common,id:"first"},{...common,id:"second",download:6144}];
+  const logs=[
+    {type:"info",text:'time="2026-12-28T06:50:00Z" level=info msg="Mihomo loaded"'},
+    {type:"warning",text:'time="2026-12-28T06:50:02Z" level=warning msg="[TCP] same.fixture.invalid connect timeout"'},
+    {type:"info",text:'time="2026-12-28T06:50:04Z" level=info msg="[TCP] 192.0.2.9:57603(Browser) --> routed.fixture.invalid:443 match DomainSuffix(fixture.invalid) using Proxy group[Node A]"'},
+    {type:"error",text:'time="2026-12-28T06:50:06Z" level=error msg="[DNS] resolver failed"'}
+  ];
+  let level:string|null=null;
+  const configuredLevel=()=>({level:level??"info",inherited:level===null});
+  function snapshot() {
+    return {status:{running:true,profiles:[]},runtime:{proxies:[],connections,logs,rules:[],traffic:{},mode:"rule"}};
+  }
+  return {commands,exports, handlers:{
+    "client.command": (args:unknown)=>{
+      const request=args as Request;
+      commands.push(request);
+      if(request.command==="exit-ip")return {ip:"198.51.100.2",route:"mihomo"};
+      if(request.command==="connection-close"){connections=connections.filter(c=>c.id!==request.params.id);return snapshot().runtime;}
+      if(request.command==="connections-close"){connections=[];return snapshot().runtime;}
+      if(request.command==="log-level-read")return configuredLevel();
+      if(request.command==="log-level-save"){level=request.params.level as string|null;return configuredLevel();}
+      return snapshot();
+    },
+    "logs.export":(args:unknown)=>{exports.push((args as {text:string}).text);return true;},
+    "vpn.state":()=>({connected:false,state:"off"}),
+    "desktop.state":()=>({proxy:false,tun:false}),
+  }};
+}
+
+test("requests distinguish same-host IDs, show factual timeline, copy exact data and retain observed closed connection",async()=>{
+  const fixture=fixtures();
+  const app=await open("./native.tsx",{platform:"android",width:320,height:720,fontScale:1.3,host:{handlers:fixture.handlers}});
+  await app.press("label:工具");
+  await app.press("text:请求");
+  await app.waitFor("id:connection-first");
+  expect(app.shows("id:connection-second")).toBe(true);
+  const first=app.layout("id:connection-first")!;
+  expect(first.x+first.width).toBeLessThanOrEqual(320);
+  await app.press("id:connection-first");
+  await app.waitFor("text:连接详情");
+  await app.press("label:复制主机");
+  expect(app.clipboard()).toBe("same.fixture.invalid");
+  await app.press("label:复制摘要");
+  expect(app.clipboard()??"").toContain("连接 ID：first");
+  expect(app.clipboard()??"").toContain("规则：DomainSuffix, fixture.invalid");
+  await app.press("text:时间线");
+  await app.waitFor("text:创建连接");
+  expect(app.shows("text:发现连接")).toBe(true);
+  expect(app.shows("text:握手")).toBe(false);
+  await app.press("text:关闭连接");
+  await app.waitFor("text:已检测到关闭");
+  expect(fixture.commands.filter(c=>c.command==="connection-close").map(c=>c.params)).toEqual([{id:"first"}]);
+  await app.press("label:关闭详情");
+  await app.press("label:连接状态筛选");
+  await app.press("label:已关闭");
+  expect(app.shows("id:connection-first")).toBe(true);
+  expect(app.shows("id:connection-second")).toBe(false);
+});
+
+test("logs expose level and source, raw detail/copy, pause filtering, real export and level change",async()=>{
+  const fixture=fixtures();
+  const app=await open("./native.tsx",{platform:"android",width:320,height:850,fontScale:1.3,host:{handlers:fixture.handlers}});
+  await app.press("label:工具");
+  await app.press("text:日志");
+  await app.waitFor("text:[DNS] resolver failed");
+  const levelControl=app.layout("label:核心日志级别")!;
+  expect(levelControl.x+levelControl.width).toBeLessThanOrEqual(320);
+  await app.press("label:日志级别筛选");
+  await app.press("label:error");
+  expect(app.shows("text:[TCP] same.fixture.invalid connect timeout")).toBe(false);
+  await app.press("text:[DNS] resolver failed");
+  await app.waitFor("text:日志详情");
+  await app.press("label:复制日志");
+  expect(app.clipboard()??"").toContain('level=error msg="[DNS] resolver failed"');
+  await app.press("label:关闭详情");
+  await app.press("label:日志级别筛选");
+  await app.press("label:全部");
+  await app.press("label:日志来源筛选");
+  await app.press("label:Browser");
+  await app.waitFor("text:routed.fixture.invalid:443");
+  await app.press("text:routed.fixture.invalid:443");
+  await app.waitFor("text:Proxy group[Node A]");
+  await app.press("label:关闭详情");
+  await app.press("label:暂停日志刷新");
+  expect(app.shows("label:继续日志刷新")).toBe(true);
+  await app.press("label:日志操作");
+  await app.press("label:导出日志");
+  expect(fixture.exports.length).toBe(1);
+  expect(fixture.exports[0]).toContain("Mihomo loaded");
+  await app.press("label:核心日志级别");
+  await app.press("label:debug");
+  await app.waitFor("text:核心 debug ▾");
+  expect(fixture.commands.filter(c=>c.command==="log-level-save").map(c=>c.params)).toEqual([{level:"debug"}]);
+  await app.press("label:核心日志级别");
+  await app.press("label:随配置");
+  await app.waitFor("text:核心 info ▾");
+  expect(fixture.commands.filter(c=>c.command==="log-level-save").map(c=>c.params)).toEqual([{level:"debug"},{level:null}]);
+});

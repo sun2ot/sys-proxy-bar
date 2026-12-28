@@ -1,11 +1,13 @@
+use crate::desktop_ipc::{self, DesktopUi, Request};
 use crate::proxy::Proxy;
 use anyhow::{ensure, Context, Result};
 use ksni::blocking::TrayMethods;
 use relay_core::Engine;
+use serde_json::{json, Value};
 use std::{
     env,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
@@ -14,13 +16,12 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy)]
 enum Action {
     Home,
-    Settings,
     System,
     Tun,
     Exit,
+    Native(Request),
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -102,17 +103,9 @@ impl ksni::Tray for Tray {
         use ksni::menu::{CheckmarkItem, StandardItem};
         vec![
             StandardItem {
-                label: "打开面板".into(),
+                label: "打开 Relay".into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.actions.send(Action::Home);
-                }),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "订阅与配置".into(),
-                activate: Box::new(|tray: &mut Self| {
-                    let _ = tray.actions.send(Action::Settings);
                 }),
                 ..Default::default()
             }
@@ -156,26 +149,100 @@ pub fn show_error(message: &str) {
         .status();
 }
 
-fn open(url: &str) -> Result<()> {
-    ensure!(
-        Command::new("systemd-run")
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "--description=Relay browser",
-                "--",
-                "xdg-open"
-            ])
-            .arg(url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?
-            .success(),
-        "无法打开默认浏览器"
-    );
-    Ok(())
+fn open_home(ui: &mut DesktopUi, actions: &Sender<Action>) -> Result<()> {
+    let actions = actions.clone();
+    ui.open(move |request| actions.send(Action::Native(request)).is_ok())
+}
+
+fn toggle_system(engine: &mut Engine, proxy: &Proxy) -> Result<()> {
+    if proxy.active()? {
+        return proxy.restore();
+    }
+    if !engine.running() {
+        engine.start()?;
+    }
+    let (settings, pac) = engine.proxy_network()?;
+    proxy.enable_with_network(engine.port, &settings, pac.as_deref())
+}
+
+fn toggle_tun(engine: &mut Engine) -> Result<()> {
+    let enabled = !engine.tun_active();
+    if enabled {
+        engine.authorize_tun()?;
+    }
+    engine.set_tun(enabled, None)
+}
+
+fn native(request: &Request, shared: &relay_core::Shared, proxy: &Proxy) -> Result<Value> {
+    match request.name.as_str() {
+        "client.command" => {
+            let command = request.data["command"].as_str().context("缺少命令")?;
+            if command == "network-save" && proxy.active()? {
+                let params = &request.data["params"];
+                ensure!(
+                    params.get("pacMode").is_none()
+                        && params.get("pacScript").is_none()
+                        && params.get("bypassDomain").is_none(),
+                    "请关闭系统代理后修改 PAC 和绕过域名"
+                );
+            }
+            let result = shared
+                .lock()
+                .unwrap()
+                .native_command(command, request.data["params"].clone())?;
+            if command == "stop" {
+                proxy.restore()?;
+            }
+            Ok(result)
+        }
+        "desktop.state" | "desktop.toggle-proxy" | "desktop.toggle-tun" => {
+            let mut engine = shared.lock().unwrap();
+            match request.name.as_str() {
+                "desktop.toggle-proxy" => toggle_system(&mut engine, proxy)?,
+                "desktop.toggle-tun" => toggle_tun(&mut engine)?,
+                _ => (),
+            }
+            Ok(json!({"proxy": proxy.active()?, "tun": engine.tun_active()}))
+        }
+        "profile.pick-file" => {
+            let selection = Command::new("kdialog")
+                .args([
+                    "--title",
+                    "选择 YAML 文件",
+                    "--getopenfilename",
+                    "",
+                    "*.yaml *.yml|YAML",
+                ])
+                .output()?;
+            if selection.status.code() == Some(1) {
+                return Ok(Value::Null);
+            }
+            ensure!(selection.status.success(), "无法打开文件选择器");
+            let path = String::from_utf8(selection.stdout)?;
+            desktop_ipc::read_profile(&PathBuf::from(path.trim_end_matches(['\r', '\n'])))
+        }
+        "logs.export" => {
+            let selection = Command::new("kdialog")
+                .args([
+                    "--title",
+                    "导出日志",
+                    "--getsavefilename",
+                    "relay-logs.txt",
+                    "*.txt|文本文件",
+                ])
+                .output()?;
+            if selection.status.code() == Some(1) {
+                return Ok(json!(false));
+            }
+            ensure!(selection.status.success(), "无法打开文件选择器");
+            let path = String::from_utf8(selection.stdout)?;
+            desktop_ipc::export_logs(
+                &PathBuf::from(path.trim_end_matches(['\r', '\n'])),
+                &request.data,
+            )
+        }
+        _ => anyhow::bail!("未知客户端操作"),
+    }
 }
 
 pub fn run() -> Result<()> {
@@ -189,6 +256,8 @@ pub fn run() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("--restore-proxy") {
         return proxy.restore();
     }
+    let open_requested = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGUSR1, open_requested.clone())?;
     let binary = relay_core::active_binary(&dir, "/usr/lib/relay/mihomo".into())?;
     let mut engine = Engine::open(dir.clone(), binary)?;
     proxy.restore()?;
@@ -197,62 +266,56 @@ pub fn run() -> Result<()> {
     if let Err(error) = engine.start() {
         show_error(&format!("{error:#}"));
     }
-    let first_run = !engine.configured();
     let shared = Arc::new(Mutex::new(engine));
-    let url = relay_core::serve(shared.clone())?;
     let stopped = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, stopped.clone())?;
     }
     let (actions, receiver) = mpsc::channel();
     let handle = Tray {
-        actions,
+        actions: actions.clone(),
         state: State::default(),
     }
     .spawn()?;
-    if first_run {
-        if let Err(error) = open(&url) {
-            show_error(&format!("{error:#}"));
-        }
+    let mut ui = DesktopUi::new("/usr/lib/relay/relay-native-ui".into());
+    if let Err(error) = open_home(&mut ui, &actions) {
+        show_error(&format!("{error:#}"));
     }
     let result = (|| -> Result<()> {
+        // Start/reload cannot race the SIGUSR1 handler registration.
+        if env::var_os("NOTIFY_SOCKET").is_some() {
+            ensure!(
+                Command::new("systemd-notify")
+                    .arg("--ready")
+                    .status()?
+                    .success(),
+                "无法报告 Relay 服务已就绪"
+            );
+        }
         while !stopped.load(Ordering::Relaxed) && !handle.is_closed() {
             let action = receiver.recv_timeout(Duration::from_secs(2)).ok();
+            if open_requested.swap(false, Ordering::Relaxed) {
+                if let Err(error) = open_home(&mut ui, &actions) {
+                    show_error(&format!("{error:#}"));
+                }
+            }
             if matches!(action, Some(Action::Exit)) {
                 break;
             }
             if let Some(action) = action {
                 let applied = (|| -> Result<()> {
-                    if matches!(action, Action::Settings) {
-                        return open(&url);
-                    }
-                    let mut engine = shared.lock().unwrap();
                     match action {
-                        Action::Home => {
-                            let destination = match engine.configured() && engine.running() {
-                                true => engine.panel(),
-                                false => url.clone(),
-                            };
-                            drop(engine);
-                            open(&destination)?;
+                        Action::Home => open_home(&mut ui, &actions),
+                        Action::System => toggle_system(&mut shared.lock().unwrap(), &proxy),
+                        Action::Tun => toggle_tun(&mut shared.lock().unwrap()),
+                        Action::Native(request) => {
+                            let result = native(&request, &shared, &proxy)
+                                .map_err(|error| format!("{error:#}"));
+                            let _ = request.reply.send(result);
+                            Ok(())
                         }
-                        Action::System if proxy.active()? => proxy.restore()?,
-                        Action::System => {
-                            if !engine.running() {
-                                engine.start()?;
-                            }
-                            proxy.enable(engine.port)?;
-                        }
-                        Action::Tun => {
-                            let enabled = !engine.tun_active();
-                            if enabled {
-                                engine.authorize_tun()?;
-                            }
-                            engine.set_tun(enabled, None)?;
-                        }
-                        _ => (),
+                        Action::Exit => Ok(()),
                     }
-                    Ok(())
                 })();
                 if let Err(error) = applied {
                     show_error(&format!("{error:#}"));

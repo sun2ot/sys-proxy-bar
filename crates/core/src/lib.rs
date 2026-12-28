@@ -1,7 +1,13 @@
 mod config;
+mod dns;
+mod exit_ip;
 #[cfg(windows)]
 mod job;
+mod native;
+mod network;
+pub use network::NetworkSettings;
 mod profiles;
+mod rules;
 mod sync;
 #[cfg(windows)]
 mod update;
@@ -48,6 +54,8 @@ pub struct Engine {
     ports: Ports,
     settings_port: u16,
     settings_listener: Option<TcpListener>,
+    #[cfg(any(windows, target_os = "linux"))]
+    pac_guard: Option<Arc<()>>,
     controller: u16,
     pub port: u16,
     start_error: Option<String>,
@@ -55,6 +63,11 @@ pub struct Engine {
     proxy_changed: Option<Box<dyn Fn(u16) -> Result<()> + Send>>,
     secret: String,
     child: Option<Child>,
+    preview: bool,
+    preview_error: Option<String>,
+    started_at: Option<Instant>,
+    traffic_sample: Option<native::TrafficSample>,
+    mode_override: Option<String>,
     tun: bool,
     fd: Option<i32>,
     _lock: File,
@@ -147,6 +160,8 @@ impl Engine {
             ports,
             settings_port,
             settings_listener: Some(settings_listener),
+            #[cfg(any(windows, target_os = "linux"))]
+            pac_guard: None,
             controller,
             port,
             start_error: None,
@@ -154,6 +169,11 @@ impl Engine {
             proxy_changed: None,
             secret: Uuid::new_v4().simple().to_string(),
             child: None,
+            preview: false,
+            preview_error: None,
+            started_at: None,
+            traffic_sample: None,
+            mode_override: None,
             tun: false,
             fd: None,
             _lock: lock,
@@ -173,12 +193,20 @@ impl Engine {
         self.proxy_changed = Some(Box::new(update));
     }
     pub fn running(&mut self) -> bool {
+        !self.preview && self.core_alive()
+    }
+
+    fn core_alive(&mut self) -> bool {
         matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)))
     }
     pub fn tun_active(&mut self) -> bool {
         self.tun && self.running()
     }
     pub fn stop(&mut self) {
+        self.preview = false;
+        self.preview_error = None;
+        self.started_at = None;
+        self.traffic_sample = None;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -233,9 +261,59 @@ impl Engine {
             .map_or(DEFAULT_YAML, |item| &item.yaml)
     }
 
-    fn prepare(&self, yaml: &str, port: u16) -> Result<tempfile::NamedTempFile> {
-        let rendered =
-            config::render(yaml, self.controller, port, &self.secret, self.tun, self.fd)?;
+    fn prepare(
+        &self,
+        yaml: &str,
+        port: u16,
+        mode: Option<&str>,
+    ) -> Result<tempfile::NamedTempFile> {
+        let overlay = self
+            .profiles
+            .active
+            .as_ref()
+            .map(|profile| &profile.rules_override);
+        self.prepare_with_rules(yaml, port, mode, overlay)
+    }
+
+    fn prepare_with_rules(
+        &self,
+        yaml: &str,
+        port: u16,
+        mode: Option<&str>,
+        overlay: Option<&rules::RuleOverride>,
+    ) -> Result<tempfile::NamedTempFile> {
+        self.prepare_with_overrides(
+            yaml,
+            port,
+            mode,
+            overlay,
+            &crate::dns::DnsOverrides::load(&self.dir)?,
+        )
+    }
+
+    fn prepare_with_overrides(
+        &self,
+        yaml: &str,
+        port: u16,
+        mode: Option<&str>,
+        overlay: Option<&rules::RuleOverride>,
+        dns: &crate::dns::DnsOverrides,
+    ) -> Result<tempfile::NamedTempFile> {
+        let yaml = dns.apply(yaml)?;
+        let rendered = config::render_with_network(
+            &yaml,
+            self.controller,
+            port,
+            &self.secret,
+            self.tun,
+            self.fd,
+            mode,
+            &NetworkSettings::load(&self.dir)?,
+        )?;
+        let rendered = match overlay {
+            Some(overlay) => overlay.apply(rendered)?,
+            None => rendered,
+        };
         let mut candidate = tempfile::Builder::new()
             .suffix(".yaml")
             .tempfile_in(&self.dir)?;
@@ -256,12 +334,91 @@ impl Engine {
         );
         Ok(candidate)
     }
+    fn prepare_preview(&self, mode: Option<&str>) -> Result<tempfile::NamedTempFile> {
+        // Use the same validated profile and provider cache, but expose only the
+        // authenticated controller. A preview must never accept user traffic.
+        let mut candidate = self.prepare(self.active_yaml(), self.port, mode)?;
+        let mut doc: serde_yaml::Mapping = serde_yaml::from_slice(&fs::read(candidate.path())?)?;
+        for key in [
+            "mixed-port",
+            "port",
+            "socks-port",
+            "redir-port",
+            "tproxy-port",
+        ] {
+            doc.insert(key.into(), 0.into());
+        }
+        for key in [
+            "listeners",
+            "tunnels",
+            "iptables",
+            "ebpf",
+            "external-ui",
+            "external-ui-url",
+            "external-ui-name",
+            "external-controller-unix",
+            "external-controller-pipe",
+            "external-controller-tls",
+            "external-doh-server",
+            "ss-config",
+            "vmess-config",
+            "tuic-server",
+        ] {
+            doc.remove(key);
+        }
+        doc.insert("allow-lan".into(), false.into());
+        doc.insert("bind-address".into(), "127.0.0.1".into());
+        doc.insert(
+            "external-controller".into(),
+            format!("127.0.0.1:{}", self.controller).into(),
+        );
+        doc.insert("secret".into(), self.secret.clone().into());
+        doc.insert("tun".into(), serde_yaml::to_value(json!({"enable":false}))?);
+        if let Some(dns) = doc
+            .get_mut("dns")
+            .and_then(serde_yaml::Value::as_mapping_mut)
+        {
+            dns.remove("listen");
+        }
+        candidate.as_file().set_len(0)?;
+        candidate.seek(SeekFrom::Start(0))?;
+        candidate.write_all(serde_yaml::to_string(&doc)?.as_bytes())?;
+        candidate.as_file().sync_all()?;
+        Ok(candidate)
+    }
+
+    fn ensure_preview(&mut self) -> Result<()> {
+        if self.core_alive() {
+            return Ok(());
+        }
+        ensure!(!self.tun && self.fd.is_none(), "请先断开 VPN/TUN");
+        self.stop();
+        reserve_port(
+            "Mihomo 控制器",
+            Some(self.controller),
+            &[Some(self.settings_port)],
+        )?;
+        self.prepare_preview(self.mode_override.as_deref())?
+            .persist(self.dir.join("preview.yaml"))?;
+        self.launch_core(true)
+    }
+
     fn launch(&mut self) -> Result<()> {
-        let log = File::create(self.dir.join("mihomo.log"))?;
+        self.launch_core(false)
+    }
+
+    fn launch_core(&mut self, preview: bool) -> Result<()> {
+        let (config, log_name) = if preview {
+            ("preview.yaml", "mihomo-preview.log")
+        } else {
+            ("runtime.yaml", "mihomo.log")
+        };
+        let log = File::create(self.dir.join(log_name))?;
+        self.preview = preview;
         self.child = Some(
             self.command()
                 .arg("-f")
-                .arg(self.dir.join("runtime.yaml"))
+                .arg(self.dir.join(config))
                 .stdout(Stdio::from(log.try_clone()?))
                 .stderr(Stdio::from(log))
                 .spawn()?,
@@ -275,17 +432,25 @@ impl Engine {
         if result.is_err() {
             self.stop();
         }
+        if result.is_ok() && !preview {
+            self.started_at = Some(Instant::now());
+        }
         result
     }
 
     fn wait_ready(&mut self, log_offset: u64) -> Result<()> {
-        let mut log = File::open(self.dir.join("mihomo.log"))?;
+        let path = if self.preview {
+            "mihomo-preview.log"
+        } else {
+            "mihomo.log"
+        };
+        let mut log = File::open(self.dir.join(path))?;
         log.seek(SeekFrom::Start(log_offset))?;
         let mut messages = String::new();
         let deadline = Instant::now() + Duration::from_secs(25);
-        while Instant::now() < deadline && self.running() {
+        while Instant::now() < deadline && self.core_alive() {
             log.read_to_string(&mut messages)?;
-            if self.tun {
+            if self.tun && !self.preview {
                 if let Some(reason) = messages
                     .lines()
                     .find(|line| line.contains("Start TUN listening error"))
@@ -295,16 +460,32 @@ impl Engine {
             }
             if let Ok(response) = self.api("GET", "/configs").call() {
                 let info: Value = response.into_json()?;
-                let port_ready = TcpStream::connect_timeout(
-                    &SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port).into(),
-                    Duration::from_millis(150),
-                )
-                .is_ok();
+                let expected_port = if self.preview { 0 } else { self.port };
+                let expected_tun = !self.preview && self.tun;
+                let port_ready = self.preview
+                    || TcpStream::connect_timeout(
+                        &SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port).into(),
+                        Duration::from_millis(150),
+                    )
+                    .is_ok();
                 if port_ready
-                    && info["mixed-port"] == self.port
-                    && info["tun"]["enable"].as_bool().unwrap_or(false) == self.tun
+                    && info["mixed-port"] == expected_port
+                    && info["tun"]["enable"].as_bool().unwrap_or(false) == expected_tun
                 {
-                    return Ok(());
+                    // The controller starts before provider registration; a
+                    // preview has no mixed listener to signal that stage.
+                    let providers_ready = !self.preview
+                        || self
+                            .api("GET", "/providers/proxies")
+                            .call()
+                            .ok()
+                            .and_then(|reply| reply.into_json::<Value>().ok())
+                            .is_some_and(|providers| {
+                                providers["providers"]["default"]["proxies"].is_array()
+                            });
+                    if providers_ready {
+                        return Ok(());
+                    }
                 }
             }
             thread::sleep(Duration::from_millis(120));
@@ -335,6 +516,9 @@ impl Engine {
 
     pub fn start(&mut self) -> Result<()> {
         let result = (|| {
+            if self.preview {
+                self.stop();
+            }
             if !self.running() {
                 reserve_port(
                     "zashboard 控制器",
@@ -343,7 +527,7 @@ impl Engine {
                 )?;
                 reserve_port("本机代理", Some(self.port), &[Some(self.settings_port)])?;
             }
-            self.prepare(self.active_yaml(), self.port)?
+            self.prepare(self.active_yaml(), self.port, self.mode_override.as_deref())?
                 .persist(self.dir.join("runtime.yaml"))?;
             self.stop();
             self.launch()
@@ -353,15 +537,17 @@ impl Engine {
     }
     pub fn set_tun(&mut self, enabled: bool, fd: Option<i32>) -> Result<()> {
         let previous = (self.tun, self.fd);
+        let was_running = self.running();
         self.tun = enabled;
         self.fd = fd;
-        let candidate = match self.prepare(self.active_yaml(), self.port) {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                (self.tun, self.fd) = previous;
-                return Err(error);
-            }
-        };
+        let candidate =
+            match self.prepare(self.active_yaml(), self.port, self.mode_override.as_deref()) {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    (self.tun, self.fd) = previous;
+                    return Err(error);
+                }
+            };
         let applied = (|| {
             #[cfg(any(windows, target_os = "linux"))]
             if self.running() {
@@ -381,8 +567,10 @@ impl Engine {
                     .context(format!("模式切换失败，恢复原模式也失败：{error:#}"))?;
                 return Err(error);
             }
-            self.start()
-                .context(format!("模式切换失败，恢复原模式也失败：{error:#}"))?;
+            if was_running {
+                self.start()
+                    .context(format!("模式切换失败，恢复原模式也失败：{error:#}"))?;
+            }
             return Err(error);
         }
         self.start_error = None;
@@ -392,7 +580,8 @@ impl Engine {
         self.stop();
         self.fd = None;
         self.tun = false;
-        self.start()
+        self.start_error = None;
+        Ok(())
     }
     fn save_profiles(&mut self, next: Profiles) -> Result<()> {
         atomic_write(&self.dir.join("profiles.json"), &serde_json::to_vec(&next)?)?;
@@ -401,6 +590,9 @@ impl Engine {
     }
 
     fn activate(&mut self, next: Profiles) -> Result<()> {
+        self.activate_with_mode(next, None)
+    }
+    fn activate_with_mode(&mut self, next: Profiles, mode: Option<String>) -> Result<()> {
         let candidate = &next.active.as_ref().unwrap().yaml;
         let explicit = config::mixed_port(candidate)?;
         let reserved = [
@@ -427,23 +619,27 @@ impl Engine {
                 .port(),
         };
         let was_running = self.running();
-        if !was_running {
-            reserve_port("zashboard 控制器", Some(self.controller), &[])?;
-        }
-        if !was_running || next_port != self.port {
+        if was_running && next_port != self.port {
             reserve_port("mixed-port", Some(next_port), &[])?;
         }
-        self.prepare(candidate, next_port)?
-            .persist(self.dir.join("runtime.yaml"))?;
+        self.prepare_with_rules(
+            candidate,
+            next_port,
+            mode.as_deref(),
+            next.active.as_ref().map(|profile| &profile.rules_override),
+        )?
+        .persist(self.dir.join("runtime.yaml"))?;
         let previous_port = self.port;
         self.stop();
         self.port = next_port;
         let applied = (|| {
-            self.launch()?;
-            #[cfg(any(windows, target_os = "linux"))]
-            if next_port != previous_port {
-                if let Some(update) = &self.proxy_changed {
-                    update(next_port)?;
+            if was_running {
+                self.launch()?;
+                #[cfg(any(windows, target_os = "linux"))]
+                if next_port != previous_port {
+                    if let Some(update) = &self.proxy_changed {
+                        update(next_port)?;
+                    }
                 }
             }
             self.save_profiles(next)
@@ -456,7 +652,7 @@ impl Engine {
                     .context(format!("启用失败，恢复原配置也失败：{error:#}"))?;
             }
             #[cfg(any(windows, target_os = "linux"))]
-            if next_port != previous_port {
+            if was_running && next_port != previous_port {
                 if let Some(update) = &self.proxy_changed {
                     update(previous_port)
                         .context(format!("启用失败，恢复系统代理也失败：{error:#}"))?;
@@ -464,6 +660,7 @@ impl Engine {
             }
             return Err(error);
         }
+        self.mode_override = mode;
         self.start_error = None;
         Ok(())
     }
@@ -482,6 +679,10 @@ impl Engine {
         Ok(builder.build().get(url))
     }
     fn action(&mut self, action: &str, body: Value) -> Result<Value> {
+        if action == "native-command" {
+            let command = body["command"].as_str().context("缺少客户端操作")?;
+            return self.native_command(command, body["params"].clone());
+        }
         if let Some(operation) = action.strip_prefix("sync-") {
             return self.sync(operation, body);
         }

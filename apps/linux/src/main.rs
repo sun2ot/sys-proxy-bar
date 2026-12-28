@@ -1,6 +1,9 @@
 #[cfg(target_os = "linux")]
 mod desktop;
 #[cfg(target_os = "linux")]
+#[path = "../../desktop_ipc.rs"]
+mod desktop_ipc;
+#[cfg(target_os = "linux")]
 mod proxy;
 
 #[cfg(target_os = "linux")]

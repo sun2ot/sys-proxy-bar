@@ -1,0 +1,14 @@
+{
+  "name": "Relay",
+  "id": "net.relay.client",
+  "version": "0.2.8",
+  "build": 12,
+  "entry": "native.tsx",
+  "nsh": "=0.11.1",
+  "capabilities": {
+    "host": ["client.command", "app.chrome", "vpn.state", "vpn.toggle", "app-routing.read", "app-routing.save", "app-routing.icon", "app-routing.classify", "app-routing.permission", "app-routing.settings", "profile.pick-file", "logs.export", "desktop.state", "desktop.toggle-proxy", "desktop.toggle-tun"],
+    "picker": true,
+    "clipboard": true,
+    "statusBar": true
+  }
+}

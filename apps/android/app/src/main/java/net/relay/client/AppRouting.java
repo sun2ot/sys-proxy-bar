@@ -11,25 +11,17 @@ import java.util.Set;
 
 final class AppRouting {
   enum Mode {
-    ALL("全部应用", "所有应用的流量都走 VPN"),
-    ALLOW("仅所选", "仅所选应用走 VPN"),
-    EXCLUDE("绕过所选", "所选应用绕过 VPN，其余应用走 VPN");
-
-    final String label;
-    final String detail;
-
-    Mode(String label, String detail) {
-      this.label = label;
-      this.detail = detail;
-    }
+    ALL, ALLOW, EXCLUDE
   }
 
   final Mode mode;
+  final Mode preferredMode;
   final Set<String> allowed;
   final Set<String> excluded;
 
-  AppRouting(Mode mode, Set<String> allowed, Set<String> excluded) {
+  AppRouting(Mode mode, Mode preferredMode, Set<String> allowed, Set<String> excluded) {
     this.mode = mode;
+    this.preferredMode = preferredMode;
     this.allowed = Collections.unmodifiableSet(new HashSet<>(allowed));
     this.excluded = Collections.unmodifiableSet(new HashSet<>(excluded));
   }
@@ -45,6 +37,8 @@ final class AppRouting {
     Set<String> legacy = prefs.getStringSet("packages", Collections.emptySet());
     return new AppRouting(
         mode,
+        mode == Mode.ALL
+            ? Mode.valueOf(prefs.getString("preferredMode", Mode.EXCLUDE.name())) : mode,
         prefs.getStringSet("allowed", mode == Mode.EXCLUDE ? Collections.emptySet() : legacy),
         prefs.getStringSet("excluded", mode == Mode.ALLOW ? Collections.emptySet() : legacy));
   }
@@ -53,6 +47,7 @@ final class AppRouting {
     boolean saved =
         context.getSharedPreferences("app-routing", Context.MODE_PRIVATE).edit()
             .putString("mode", mode.name())
+            .putString("preferredMode", preferredMode.name())
             .putStringSet("allowed", allowed)
             .putStringSet("excluded", excluded)
             .remove("packages")

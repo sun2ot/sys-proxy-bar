@@ -1,26 +1,34 @@
 #![windows_subsystem = "windows"]
+#[path = "../../desktop_ipc.rs"]
+mod desktop_ipc;
 mod proxy;
 
 use anyhow::{ensure, Context, Result};
+use desktop_ipc::{DesktopUi, Request};
 use proxy::Proxy;
 use relay_core::{Engine, Shared};
+use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     env,
     mem::{size_of, zeroed},
     path::PathBuf,
     ptr::{null, null_mut},
-    sync::{Arc, Mutex},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
 };
 use windows_sys::Win32::{
     Foundation::*,
     System::{LibraryLoader::GetModuleHandleW, Threading::*},
-    UI::{Shell::*, WindowsAndMessaging::*},
+    UI::{Controls::Dialogs::*, Shell::*, WindowsAndMessaging::*},
 };
 
 const CALLBACK: u32 = WM_APP + 1;
+const NATIVE_REQUEST: u32 = WM_APP + 2;
+
 const HOME: usize = 1;
-const SETTINGS: usize = 2;
 const SYSTEM: usize = 3;
 const TUN: usize = 4;
 const EXIT: usize = 5;
@@ -119,11 +127,13 @@ impl Drop for TrayImage {
 
 struct Tray {
     engine: Shared,
-    url: String,
     proxy: Proxy,
     icon: NOTIFYICONDATAW,
     image: RefCell<Option<TrayImage>>,
     explorer: u32,
+    native_ui: RefCell<DesktopUi>,
+    native_requests: Receiver<Request>,
+    native_sender: Sender<Request>,
 }
 impl Tray {
     fn update_icon(&self, operation: u32) -> Result<()> {
@@ -175,6 +185,105 @@ impl Tray {
         Ok(())
     }
 
+    fn open_home(&self, hwnd: HWND) -> Result<()> {
+        let sender = self.native_sender.clone();
+        let hwnd = hwnd as usize;
+        self.native_ui.borrow_mut().open(move |request| {
+            sender.send(request).is_ok()
+                && unsafe { PostMessageW(hwnd as HWND, NATIVE_REQUEST, 0, 0) } != 0
+        })
+    }
+
+    fn native(&self, hwnd: HWND, request: &Request) -> Result<Value> {
+        match request.name.as_str() {
+            "client.command" => {
+                let command = request.data["command"].as_str().context("缺少命令")?;
+                if command == "network-save" && self.proxy.active()? {
+                    let params = &request.data["params"];
+                    ensure!(
+                        params.get("pacMode").is_none()
+                            && params.get("pacScript").is_none()
+                            && params.get("bypassDomain").is_none(),
+                        "请关闭系统代理后修改 PAC 和绕过域名"
+                    );
+                }
+                let result = self
+                    .engine
+                    .lock()
+                    .unwrap()
+                    .native_command(command, request.data["params"].clone())?;
+                if command == "stop" {
+                    self.update_icon(NIM_MODIFY)?;
+                }
+                Ok(result)
+            }
+            "desktop.state" | "desktop.toggle-proxy" | "desktop.toggle-tun" => {
+                match request.name.as_str() {
+                    "desktop.toggle-proxy" => self.action(SYSTEM, hwnd)?,
+                    "desktop.toggle-tun" => self.action(TUN, hwnd)?,
+                    _ => (),
+                }
+                Ok(
+                    json!({"proxy": self.proxy.active()?, "tun": self.engine.lock().unwrap().tun_active()}),
+                )
+            }
+            "profile.pick-file" => {
+                let mut filename = vec![0u16; 32768];
+                let filter = wide("YAML\0*.yaml;*.yml\0所有文件\0*.*\0");
+                let mut options: OPENFILENAMEW = unsafe { zeroed() };
+                options.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+                options.hwndOwner = hwnd;
+                options.lpstrFilter = filter.as_ptr();
+                options.lpstrFile = filename.as_mut_ptr();
+                options.nMaxFile = filename.len() as u32;
+                options.Flags =
+                    OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                if unsafe { GetOpenFileNameW(&mut options) } == 0 {
+                    ensure!(unsafe { CommDlgExtendedError() } == 0, "无法打开文件选择器");
+                    return Ok(Value::Null);
+                }
+                use std::os::windows::ffi::OsStringExt;
+                let length = filename
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(filename.len());
+                desktop_ipc::read_profile(&PathBuf::from(std::ffi::OsString::from_wide(
+                    &filename[..length],
+                )))
+            }
+            "logs.export" => {
+                let mut filename = vec![0u16; 32768];
+                let suggested = wide("relay-logs.txt");
+                filename[..suggested.len()].copy_from_slice(&suggested);
+                let filter = wide("文本文件\0*.txt\0所有文件\0*.*\0");
+                let extension = wide("txt");
+                let mut options: OPENFILENAMEW = unsafe { zeroed() };
+                options.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+                options.hwndOwner = hwnd;
+                options.lpstrFilter = filter.as_ptr();
+                options.lpstrDefExt = extension.as_ptr();
+                options.lpstrFile = filename.as_mut_ptr();
+                options.nMaxFile = filename.len() as u32;
+                options.Flags =
+                    OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                if unsafe { GetSaveFileNameW(&mut options) } == 0 {
+                    ensure!(unsafe { CommDlgExtendedError() } == 0, "无法打开文件选择器");
+                    return Ok(json!(false));
+                }
+                use std::os::windows::ffi::OsStringExt;
+                let length = filename
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(filename.len());
+                desktop_ipc::export_logs(
+                    &PathBuf::from(std::ffi::OsString::from_wide(&filename[..length])),
+                    &request.data,
+                )
+            }
+            _ => anyhow::bail!("未知客户端操作"),
+        }
+    }
+
     fn action(&self, id: usize, hwnd: HWND) -> Result<()> {
         if id == EXIT {
             unsafe {
@@ -182,23 +291,19 @@ impl Tray {
             }
             return Ok(());
         }
-        if id == SETTINGS {
-            return shell("open", &self.url, "");
+        if id == HOME {
+            return self.open_home(hwnd);
         }
         let mut engine = self.engine.lock().unwrap();
         match id {
-            HOME => {
-                if engine.configured() && engine.running() {
-                    return shell("open", &engine.panel(), "");
-                }
-                shell("open", &self.url, "")?;
-            }
             SYSTEM if self.proxy.active()? => self.proxy.restore()?,
             SYSTEM => {
                 if !engine.running() {
                     engine.start()?;
                 }
-                self.proxy.enable(engine.port)?;
+                let (settings, pac) = engine.proxy_network()?;
+                self.proxy
+                    .enable_with_network(engine.port, &settings, pac.as_deref())?;
             }
             TUN if unsafe { IsUserAnAdmin() } == 0 => {
                 let mut args = format!("--elevated-tun {}", std::process::id());
@@ -229,8 +334,7 @@ impl Tray {
         unsafe {
             let menu = CreatePopupMenu();
             for (id, label, checked) in [
-                (HOME, "打开面板", false),
-                (SETTINGS, "订阅与配置", false),
+                (HOME, "打开 Relay", false),
                 (SYSTEM, "系统代理", active),
                 (TUN, "TUN 模式", tun),
                 (EXIT, "退出", false),
@@ -289,6 +393,15 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     let result = match (msg, l as u32) {
         (CALLBACK, WM_LBUTTONUP) => (*ptr).action(HOME, hwnd),
         (CALLBACK, WM_RBUTTONUP) => (*ptr).menu(hwnd),
+        (NATIVE_REQUEST, _) => {
+            while let Ok(request) = (*ptr).native_requests.try_recv() {
+                let result = (*ptr)
+                    .native(hwnd, &request)
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.reply.send(result);
+            }
+            Ok(())
+        }
         (WM_TIMER, _) => {
             let _ = (*ptr).update_icon(NIM_MODIFY);
             Ok(())
@@ -322,7 +435,7 @@ fn run() -> Result<()> {
     proxy.restore()?;
     relay_core::install_ui(&bundle.join("ui"), &dir.join("ui"))?;
     engine.on_proxy_changed(move |port| Proxy::new(&dir).retarget(port));
-    // Keep the settings page reachable so an invalid or stale saved profile can be replaced.
+    // Keep the native UI reachable so an invalid saved profile can be replaced.
     let startup = engine.start();
     if let Err(e) = startup {
         error(&format!("{e:#}"));
@@ -332,11 +445,11 @@ fn run() -> Result<()> {
             error(&format!("{e:#}"));
         }
         if args.iter().any(|a| a == "--proxy") && engine.running() {
-            proxy.enable(engine.port)?;
+            let (settings, pac) = engine.proxy_network()?;
+            proxy.enable_with_network(engine.port, &settings, pac.as_deref())?;
         }
     }
     let shared = Arc::new(Mutex::new(engine));
-    let url = relay_core::serve(shared.clone())?;
     unsafe {
         let instance = GetModuleHandleW(null());
         let class = wide("RelayClientTray");
@@ -366,20 +479,21 @@ fn run() -> Result<()> {
         icon.uID = 1;
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         icon.uCallbackMessage = CALLBACK;
+        let (native_sender, native_requests) = mpsc::channel();
         let mut tray = Box::new(Tray {
             engine: shared,
-            url,
             proxy,
             icon,
             image: RefCell::new(None),
             explorer: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            native_ui: RefCell::new(DesktopUi::new(bundle.join("Relay-ui.exe"))),
+            native_requests,
+            native_sender,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *tray as *mut Tray) as isize);
         tray.update_icon(NIM_ADD)?;
         SetTimer(hwnd, 1, 2000, None);
-        if !tray.engine.lock().unwrap().configured() {
-            let _ = shell("open", &tray.url, "");
-        }
+        let _ = tray.open_home(hwnd);
         let mut msg = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

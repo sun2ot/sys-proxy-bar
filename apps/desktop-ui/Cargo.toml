@@ -1,0 +1,25 @@
+[package]
+name = "relay-native-ui"
+version = "0.2.8"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-only"
+
+# The GUI runner is built separately, so Android and core builds do not
+# depend on GTK, DirectWrite, or the NSH desktop implementation.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+nsh-engine = { version = "=0.11.1", default-features = false, features = ["js-core"] }
+nsh-base = { version = "=0.11.1", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "=0.11.1", default-features = false, features = ["js", "svg", "editor", "highlight", "plot"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["js", "svg", "editor", "highlight", "plot"] }
+
+[profile.release]
+strip = true
