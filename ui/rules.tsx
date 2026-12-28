@@ -1,8 +1,9 @@
 import { computed, List, Scroll, signal, Text, View, windowSize } from "nsh";
-import { AlertDialog, Button, Input, Menu, MenuItem, Sheet, Switch } from "nsh/base";
+import { AlertDialog, Button, Input, MenuItem, Sheet, Switch } from "nsh/base";
 import type { ToolProps } from "./tools";
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
+import { LiquidMenu as Menu } from "./popup-content";
 
 type Overlay = {prepend:string[];append:string[];delete:string[];replace:Record<string,string>};
 type Provider = {name:string;behavior?:string;vehicleType?:string;format?:string;ruleCount?:number;updatedAt?:string};

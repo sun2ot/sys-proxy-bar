@@ -1,7 +1,8 @@
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
+import { LiquidContextMenu as ContextMenu, LiquidMenu as Menu } from "./popup-content";
 import { Clipboard, host, List, Scroll, signal, Text, View } from "nsh";
-import { AlertDialog, Button, ContextMenu, Input, Menu, MenuItem, Sheet } from "nsh/base";
+import { AlertDialog, Button, Input, MenuItem, Sheet } from "nsh/base";
 
 type Usage = { upload?: number | null; download?: number | null; total?: number | null; expire?: number | null };
 export type Profile = { id: string; name: string; active?: boolean; remote?: boolean; draft?: boolean; updatedAt?: number | null; usage?: Usage | null };

@@ -16,7 +16,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rc", default="llvm-rc")
     args = parser.parse_args()
-    base = Path(__file__).resolve().parent.parent / "assets/icons"
+    root = Path(__file__).resolve().parent.parent
+    base = root / "assets/icons"
+    (root / "ui/assets/relay-app.svg").write_bytes((base / "relay-app.svg").read_bytes())
     with TemporaryDirectory() as temp:
         preview = Path(temp) / "preview.png"
 

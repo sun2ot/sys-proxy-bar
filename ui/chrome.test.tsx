@@ -56,3 +56,22 @@ test("fixed navigation reserves only its dock and gesture inset, header remains 
   const last=app.layout("id:profile-card-p23")!;
   expect(last.y+last.height<=dock.y).toBe(true);
 });
+
+test("the mobile selection pill is centered on both axes for every navigation style",async()=>{
+  for(const width of [320,393,430]) for(const floating of [true,false]) {
+    const app=await open("./native.tsx",{platform:"android",width,height:760,fontScale:1.3,
+      safeArea:{top:28,bottom:32,left:0,right:0},reducedMotion:true,
+      storage:{"relay-theme":JSON.stringify({floating,glass:"standard"})},host:{handlers}});
+    const dock=app.layout("id:main-navigation")!;
+    for(const label of ["仪表盘","代理","配置","工具"]){
+      await app.press("label:"+label);
+      const pill=app.layout("id:dock-selection")!,target=app.layout("label:"+label)!;
+      expect(Math.abs((pill.y-dock.y)-(dock.y+dock.height-pill.y-pill.height))).toBeLessThanOrEqual(1);
+      expect(Math.abs(pill.height-target.height)).toBeLessThanOrEqual(1);
+      // Animated transforms do not affect the base layout, so measure the
+      // slot width and vertical alignment; the active transform is tested separately.
+      expect(Math.abs(pill.width-target.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(pill.y-target.y)).toBeLessThanOrEqual(1);
+    }
+  }
+});

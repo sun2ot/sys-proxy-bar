@@ -2,7 +2,8 @@ import { pagePadding } from "./chrome";
 import { Canvas, cleanup, computed, createMotion, effect, List, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, untracked, View } from "nsh";
 import { palette } from "./theme";
 import { popupMotion } from "./popup-motion";
-import { Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
+import { LiquidMenu as Menu } from "./popup-content";
+import { Button, Input, MenuItem, MenuSeparator } from "nsh/base";
 import type { ListRef, ScrollRef } from "nsh/types";
 
 export type ProxyNode = { name: string; type?: string | null; delay?: number | null; alive?: boolean | null; provider?: string | null; now?: string | null };
@@ -92,9 +93,10 @@ function Options<T extends string>(props:{label:string;options:readonly {id:T;la
     </MenuItem>
     <MenuSeparator class="h-px my-1 bg-border"/>
     {props.options.map(option=><MenuItem accessibilityLabel={props.labelOf?.(option.label)??option.label} checked={props.value===option.id} role="menuitemradio"
-      class={menuRow} indicatorClass="w-5 items-center justify-center" indicator={<ProxyGlyph name="check" highlighted size={18}/>}
+      class={menuRow}
       onSelect={()=>props.onSelect(option.id)}>
       <Text class={"flex-1 min-w-0 text-sm "+ink}>{option.label}</Text>
+      {props.value===option.id?<View testID={"proxy-option-check-"+option.id}><ProxyGlyph name="check" highlighted size={18}/></View>:null}
     </MenuItem>)}
   </>;
 }
@@ -365,20 +367,20 @@ export function ProxyPage(props: ProxyPageProps) {
               <MenuSeparator class="h-px my-1 bg-border"/>
               <MenuItem accessibilityLabel="隐藏超时代理" checked={appearance().hideTimeout} class={menuRow} onSelect={()=>updateAppearance("hideTimeout",!appearance().hideTimeout)}>
                 <ProxyGlyph name="eyeOff"/><Text class={"flex-1 min-w-0 text-sm "+ink}>隐藏超时代理</Text>
-                {appearance().hideTimeout?<ProxyGlyph name="check" highlighted size={18}/>:null}
+                {appearance().hideTimeout?<View testID="proxy-option-check-timeout"><ProxyGlyph name="check" highlighted size={18}/></View>:null}
               </MenuItem>
             </>}
         </View>
       </Menu>
     </View>:null}
 
-    {tabStyle()&&active()?<View class="min-w-0 gap-1 px-1">
+    {tabStyle()&&active()&&(platform.desktop||groupNames().length===1)?<View testID="proxy-group-heading" class="min-w-0 gap-1 px-1">
       <Text class={"text-sm font-semibold "+ink} style={{numberOfLines:1}}>{active()?.name}</Text>
       <Text class={"text-xs "+subtle} style={{numberOfLines:1}}>{groupTypes[active()?.type??""]??active()?.type??""}{mode()?" · "+(modes[mode()]??mode()):""}</Text>
     </View>:null}
     {tabStyle()&&groupNames().length > 1 ? <View class="flex-row h-12 flex-none min-w-0 items-center gap-2" testID="proxy-group-row">
       <View class="flex-1 h-12 min-w-0 overflow-hidden" onLayout={({bounds}) => stripWidth.set(bounds.size.width)}>
-        <Scroll ref={node => { tabs = node; }} horizontal scrollbar={false} class="h-12 flex-none" style={{width: stripWidth() || undefined}}
+        <Scroll ref={node => { tabs = node; }} horizontal scrollbar={false} fadingEdgeLength={{end:24}} class="h-12 flex-none" style={{width: stripWidth() || undefined}}
           contentClass="flex-row gap-2 items-center" testID="proxy-group-tabs">
           {groupNames().map(name => <Button accessibilityLabel={"代理组 " + name} selected={activeName() === name}
             onLayout={({bounds}) => tabBounds.set(name, {x: bounds.origin.x, width: bounds.size.width})}
@@ -398,9 +400,10 @@ export function ProxyPage(props: ProxyPageProps) {
         </Button>}>
         <Input value={groupSearch()} onChange={({value}) => groupSearch.set(value)} placeholder="搜索代理组" class={field}/>
         {groupsInPicker().map(name=><MenuItem accessibilityLabel={"打开代理组 "+name}
-          checked={activeName()===name} class={"min-h-[48px] rounded-xl px-3 flex-row items-center gap-2 active:opacity-70 "+(activeName()===name?selected:"")}
+          checked={activeName()===name} role="menuitemradio" class={"min-h-[48px] rounded-xl px-3 flex-row items-center gap-2 active:opacity-70 "+(activeName()===name?selected:"")}
           onSelect={()=>choose(name)}>
           <Text class={"text-sm flex-1 min-w-0 "+ink} style={{numberOfLines:1}}>{name}</Text>
+          {activeName()===name?<View testID={"proxy-group-check-"+name}><ProxyGlyph name="check" highlighted size={18}/></View>:null}
         </MenuItem>)}
         {groupsInPicker().length===0?<Text class={"p-3 text-sm "+subtle}>没有匹配的代理组</Text>:null}
       </Menu>

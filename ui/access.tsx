@@ -1,7 +1,8 @@
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
+import { LiquidMenu as Menu } from "./popup-content";
 import { Canvas, Clipboard, computed, effect, host, Image, List, signal, Storage, Text, untracked, View } from "nsh";
-import { AlertDialog, Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
+import { AlertDialog, Button, Input, MenuItem, MenuSeparator } from "nsh/base";
 import { palette } from "./theme";
 
 type Mode = "ALLOW" | "EXCLUDE";
@@ -273,7 +274,6 @@ function FootBar(props:AccessProps) {
     <Icon name="apps"/>
     <View class="flex-1 min-w-0">
       <Text class="text-sm font-semibold text-foreground">{policy().enabled ? modeText() : "访问控制未开启"}</Text>
-      <Text class="text-xs text-muted-foreground" style={{numberOfLines:2}}>{policy().enabled ? policy().preferredMode==="ALLOW" ? "仅所选应用通过 VPN" : "所选应用绕过 VPN" : "所有应用均通过 VPN"}</Text>
     </View>
     {policy().enabled ? <View class="bg-accent rounded-full px-3 py-2 shrink-0"><Text class="text-sm font-semibold text-primary">已选 {selectedCount()}</Text></View> :
         <Button class={action+" bg-primary shrink-0"} disabled={disabled()} onPress={()=>enable(true)}><Text class="text-primary-foreground text-sm font-semibold">开启</Text></Button>}

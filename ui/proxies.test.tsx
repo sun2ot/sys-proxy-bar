@@ -66,6 +66,7 @@ test("rule tabs and the all-groups selector keep independent selections and real
   const app = await open("./native.tsx", {platform: "android", width: 360, height: 700, storage:tabStorage, host: {handlers: host.handlers}});
   await app.press("label:代理");
   await app.waitFor("text:视频·慢线");
+  expect(app.shows("id:proxy-group-heading")).toBe(false);
   expect(app.shows("text:GLOBAL")).toBe(false);
   expect(app.shows("label:代理组 隐藏组")).toBe(false);
   expect(app.layout("id:proxy-nodes")!.height).toBeGreaterThan(360);
@@ -81,6 +82,8 @@ test("rule tabs and the all-groups selector keep independent selections and real
 
   await app.press("label:所有代理组");
   await app.waitFor("label:打开代理组 工作");
+  expect(app.shows("id:proxy-group-check-流媒体")).toBe(true);
+  expect(app.shows("id:proxy-group-check-工作")).toBe(false);
   await app.press("label:打开代理组 工作");
   await app.waitFor("text:工作·现用");
   expect(app.accessibility("id:proxy-card-工作·现用")!.selected).toBe(true);
@@ -121,6 +124,7 @@ test("mode-specific groups, automatic preference, and readonly results are not f
   const app = await open("./native.tsx", {platform: "linux", width: 1100, height: 720, storage:tabStorage, host: {handlers: host.handlers}});
   await app.press("label:代理");
   await app.waitFor("text:视频·慢线");
+  expect(app.shows("id:proxy-group-heading")).toBe(true);
   await app.press("label:代理组 自动选择");
   await app.waitFor("label:恢复自动");
   await app.press("label:恢复自动");
@@ -221,9 +225,15 @@ test("proxy overflow contains real FlClash hierarchy and list style preserves gr
   await app.press("label:排序");
   await app.waitFor("label:名称排序");
   expect(app.accessibility("label:默认排序")?.checked).toBe("true");
+  expect(app.accessibility("label:延迟排序")?.checked).toBe("false");
+  expect(app.accessibility("label:名称排序")?.checked).toBe("false");
+  expect(app.shows("id:proxy-option-check-default")).toBe(true);
+  expect(app.shows("id:proxy-option-check-delay")).toBe(false);
+  expect(app.shows("id:proxy-option-check-name")).toBe(false);
   await app.press("label:延迟排序");
   expect(app.layout("id:proxy-card-视频·快线")!.x).toBeLessThan(app.layout("id:proxy-card-视频·慢线")!.x);
   await app.press("label:代理显示选项");
+  expect(app.shows("id:proxy-option-check-timeout")).toBe(false);
   await app.press("label:隐藏超时代理");
   expect(app.shows("id:proxy-card-视频·旧线")).toBe(false);
   await app.press("label:代理组 工作");
@@ -238,13 +248,42 @@ test("proxy overflow contains real FlClash hierarchy and list style preserves gr
   await app.press("label:折叠分组 工作");
   expect(app.shows("id:proxy-card-工作·备用")).toBe(false);
   await app.press("label:代理显示选项");
+  expect(app.shows("id:proxy-option-check-timeout")).toBe(true);
   await app.press("label:风格");
+  expect(app.shows("id:proxy-option-check-list")).toBe(true);
+  expect(app.shows("id:proxy-option-check-tab")).toBe(false);
   await app.press("text:标签页");
   expect(app.shows("id:proxy-group-tabs")).toBe(true);
   await app.press("label:代理显示选项");
   expect(app.shows("label:图标样式")).toBe(false);
   await app.back();
   expect(JSON.parse(app.storage()["relay-proxy-style"])).toEqual({style:"tab",sort:"delay",layout:"standard",size:"standard",iconStyle:"filled",hideTimeout:true});
+});
+
+test("only the current option has a drawn check in every display submenu",async()=>{
+  const host=relay(false,false);
+  const app=await open("./native.tsx",{platform:"android",width:393,height:780,host:{handlers:host.handlers}});
+  await app.press("label:代理");
+  await app.waitFor("id:proxy-card-视频·慢线");
+  for(const entry of [
+    {menu:"排序", options:["default","delay","name"], labels:["默认排序","延迟排序","名称排序"], selected:0, replacement:1},
+    {menu:"布局", options:["loose","standard","tight"], labels:["宽松布局","标准布局","紧凑布局"], selected:1, replacement:2},
+    {menu:"尺寸", options:["loose","standard","compact"], labels:["宽松尺寸","标准尺寸","紧凑尺寸"], selected:1, replacement:2},
+    {menu:"图标样式", options:["filled","plain","hidden"], labels:["色块","纯图标","隐藏"], selected:0, replacement:1},
+    {menu:"风格", options:["tab","list"], labels:["标签页","列表"], selected:1, replacement:0},
+  ]) {
+    for(const current of [entry.selected,entry.replacement]) {
+      await app.press("label:代理显示选项");
+      await app.press("label:"+entry.menu);
+      await app.waitFor("label:"+entry.labels[current]);
+      entry.options.forEach((id,index)=>{
+        expect(app.shows("id:proxy-option-check-"+id)).toBe(index===current);
+        expect(app.accessibility("label:"+entry.labels[index])?.checked).toBe(index===current?"true":"false");
+      });
+      if(current===entry.selected)await app.press("label:"+entry.labels[entry.replacement]);
+      if(current===entry.replacement)await app.press("label:"+entry.labels[current]);
+    }
+  }
 });
 
 test("desktop submenu density, size, icon style and saved preferences affect actual list layout",async()=>{

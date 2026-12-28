@@ -145,13 +145,13 @@ export function DnsPage(props:ToolProps) {
         </View></Section>
         <Section title="覆写策略">
           {entry("strategy","DNS 策略","options",strategies)}
-          {state()!.vpnRequired?<Text class="px-4 pb-3 text-xs text-muted-foreground">VPN/TUN 运行时 DNS 劫持始终启用</Text>:null}
+          {state()!.vpnRequired?<Text class="px-4 pb-3 text-xs text-muted-foreground">VPN/TUN 强制 DNS 劫持</Text>:null}
           {entry("prefer-h3","优先 HTTP/3","options",booleans)}
           {entry("listen","DNS 监听","text",undefined,"127.0.0.1:1053")}
           {entry("appendSystemDns","追加系统 DNS","options",booleans)}
-          {state()!.systemServers.length?<Text class="px-4 pb-2 text-xs text-muted-foreground">启动或应用时追加：{state()!.systemServers.join("，")}</Text>:<Text class="px-4 pb-2 text-xs text-muted-foreground">当前没有可追加的系统 DNS</Text>}
+          {state()!.overrides.appendSystemDns===true&&state()!.systemServers.length?<Text class="px-4 pb-2 text-xs text-muted-foreground">{state()!.systemServers.join("，")}</Text>:null}
           {entry("ipv6","DNS AAAA 查询","options",booleans,undefined,false,state()!.ipv6Managed)}
-          {state()!.ipv6Managed?<Text class="px-4 pb-2 text-xs text-muted-foreground">由网络的 IPv6 设置管理</Text>:null}
+          {state()!.ipv6Managed?<Text class="px-4 pb-2 text-xs text-muted-foreground">由网络设置管理</Text>:null}
           {entry("use-hosts","使用 Hosts","options",booleans)}
           {entry("use-system-hosts","使用系统 Hosts","options",booleans)}
           {entry("enhanced-mode","增强模式","options",[{label:"随配置",value:null},{label:"Normal",value:"normal"},{label:"Fake IP",value:"fake-ip"},{label:"Redir Host",value:"redir-host"}])}

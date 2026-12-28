@@ -32,3 +32,16 @@ test("tools navigation exposes network, appearance and DNS with no general page"
   await app.waitFor("id:page-dns");
   expect(commands.some(c=>c.command==="dns-read")).toBe(true);
 });
+
+test("about shows the shipped icon, app version and actual repository link",async()=>{
+  const app=await open("./native.tsx",{platform:"android",width:320,height:720,reducedMotion:true,
+    host:{handlers:{"client.command":()=>({status:{},runtime:{version:"fixture"}}),"vpn.state":()=>({connected:false}),"app.chrome":()=>true}}});
+  await app.press("label:工具");
+  await app.press("label:关于");
+  await app.waitFor("id:about-relay-icon");
+  await app.waitFor("id:about-app-version");
+  expect(app.texts()).toContain("github.com/sun2ot/sys-proxy-bar");
+  expect(app.texts()).toContain("0.2.11");
+  await app.press("id:about-github");
+  expect(app.openedUrls()).toEqual(["https://github.com/sun2ot/sys-proxy-bar"]);
+});

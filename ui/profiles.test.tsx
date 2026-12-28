@@ -76,3 +76,23 @@ test("profile context popup remains inside safe bounds, dismisses and reopens wi
     expect(calls.includes("profile-activate")).toBe(true);
   }
 });
+
+test("a profile long press near the lower edge opens above its anchor and releases outside hit targets on close",async()=>{
+  const profiles=Array.from({length:8},(_,index)=>({id:String(index),name:`配置 ${index+1}`,active:index===0,remote:true}));
+  const snapshot={status:{running:false,profiles},runtime:{mode:"rule",proxies:[]}};
+  const app=await open("./native.tsx",{platform:"android",width:320,height:650,safeArea:{top:24,bottom:24,left:0,right:0},host:{handlers:{"client.command":()=>snapshot,"vpn.state":()=>({connected:false,state:"off"})}}});
+  await app.press("label:配置");
+  await app.waitFor("label:配置 1");
+  await app.scroll("id:profiles-list",1000);
+  await app.waitFor("label:配置 8");
+  const anchor=app.layout("label:配置 8")!;
+  await app.longPress("label:配置 8");
+  await app.waitFor("label:编辑 YAML");
+  const item=app.layout("label:编辑 YAML")!;
+  expect(item.y+item.height<anchor.y+anchor.height/2).toBe(true);
+  expect(item.x>=16&&item.x+item.width<=304&&item.y>=24).toBe(true);
+  await app.back();
+  await app.waitUntil(()=>!app.shows("label:编辑 YAML"));
+  await app.press("label:工具");
+  await app.waitFor("id:page-tools");
+});

@@ -1,5 +1,5 @@
 import { Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize } from "nsh";
-import { AlertDialog, Button, Input } from "nsh/base";
+import { AlertDialog, Button } from "nsh/base";
 import { BackHandler } from "nsh/mobile";
 import { Application, currentWindow, Window } from "nsh/desktop";
 import { flags } from "./flags";
@@ -12,6 +12,7 @@ import { PageChrome, pagePadding } from "./chrome";
 import { recordConnections, RequestsPage, LogsPage, type Connection, type LogRecord } from "./requests";
 import { AccessPage, AccessHeaderActions, confirmAccessExit, accessDirty } from "./access";
 import { RulesPage } from "./rules";
+import { ProfileEditor } from "./profile-editor";
 
 type Traffic = { up?: number | null; down?: number | null; uploadTotal?: number | null; downloadTotal?: number | null };
 type Runtime = { proxies?: ProxyGroup[]; connections?: Connection[]; logs?: LogRecord[]; proxyError?: string|null; traffic?: Traffic; mode?: string; version?: string; uptimeSeconds?: number | null; memory?: number | null };
@@ -52,6 +53,8 @@ const failure = signal("");
 const groupName = signal("");
 const samples = signal<{ up: number; down: number }[]>([]);
 const draft = signal<Draft>({ id: "", revision: "", name: "", yaml: "" });
+const editorSession = signal(0);
+const editorDirty = signal(false);
 const groups = signal<ProxyGroup[]>([]);
 const profiles = signal<Profile[]>([]);
 const activeProfile = computed(() => profiles().find(p => p.active));
@@ -79,7 +82,6 @@ const muted = "text-muted-foreground";
 const accent = "text-primary";
 const card = "rounded-[24px] corner-squircle bg-card px-5 py-[18px] gap-3";
 const inset = "rounded-2xl bg-secondary";
-const input = "rounded-xl bg-muted px-3 py-3 text-sm " + ink;
 const primary = "bg-primary";
 const primaryInk = "text-primary-foreground";
 const row = "flex-row items-center gap-3";
@@ -181,6 +183,15 @@ async function toggleDesktop(kind: "proxy" | "tun") {
 async function hostAction(name: string) { await run(() => host.call(name, {})); }
 function go(next: Page, pop=false) {
   if (next === page()) return;
+  if(page()==="edit" && editorDirty()){
+    if(busy())return;
+    void confirm("放弃修改","尚未保存配置，是否放弃修改？").then(ok=>{
+      if(!ok)return;
+      editorDirty.set(false);
+      go(next,pop);
+    });
+    return;
+  }
   const from=page(), turn=++pageTurn;
   const nextIsTop=isTop(next), fromIsTop=isTop(from);
   const route=!(nextIsTop&&fromIsTop);
@@ -220,6 +231,13 @@ function go(next: Page, pop=false) {
   if(next==="connections")void refresh();
 }
 function back() {
+  if(page()==="edit" && editorDirty()){
+    if(busy())return;
+    void confirm("放弃修改","尚未保存配置，是否放弃修改？").then(ok=>{
+      if(ok){editorDirty.set(false);back();}
+    });
+    return;
+  }
   if(page()==="access" && accessDirty()){void confirmAccessExit(accessProps).then(ok=>{if(ok)back();});return;}
   const history=stack();
   if(!history.length){go("dashboard",true);return;}
@@ -422,7 +440,9 @@ function Proxies() {
 async function openDraft(id: string) {
   const value = await run(() => command<Draft>("profile-read", { id }));
   if (!value) return;
+  editorDirty.set(false);
   draft.set(value);
+  editorSession.set(editorSession()+1);
   go("edit");
 }
 async function saveDraft() {
@@ -430,6 +450,7 @@ async function saveDraft() {
   const result = await run(() => command<Draft>("profile-save", { id: value.id, revision: value.revision, yaml: value.yaml, name: value.name }));
   if (!result) return;
   draft.set({ ...value, ...result });
+  editorDirty.set(false);
   go("profiles");
   await refresh();
 }
@@ -438,7 +459,12 @@ async function confirm(title: string, description: string) {
 }
 const profileProps = { profiles, busy, command, mutate, run, onNotice:(value:string)=>notice.set(value), onEditor:openDraft };
 function Profiles() { return <ProfilesPage {...profileProps}/>; }
-function Edit() { return <Scroll class="flex-1 min-h-0" contentClass="p-3 gap-3" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:12}}><View class={card}><Text class={"text-base font-semibold " + ink}>{draft().name}</Text><Input multiline class={input + " min-h-[360px]"} value={draft().yaml} onChange={({ value }) => draft.set({ ...draft(), yaml: value })}/><Action primary label="保存修改" onPress={saveDraft}/></View></Scroll>; }
+function Edit() {
+  return <Each of={[editorSession()]} key={value=>value}>{()=>(
+    <ProfileEditor name={draft().name} yaml={draft().yaml} busy={busy}
+      onSave={async yaml=>{draft.set({...draft(),yaml});await saveDraft();}} onDirtyChange={editorDirty.set}/>
+  )}</Each>;
+}
 
 const accessProps={onNotice:(text:string)=>notice.set(text),onSaved:()=>void refresh()};
 const requestProps={busy,mutate,command,onNotice:(value:string)=>notice.set(value)};
@@ -459,7 +485,7 @@ function NavItem(props:{item:typeof nav[number];selected:()=>boolean;desktop:boo
   });
   return <Button accessibilityLabel={props.item.label} selected={props.selected()} class={props.desktop?
     "h-12 px-3 rounded-xl flex-row gap-3 items-center "+(props.selected()?"bg-accent":""):
-    "flex-1 min-w-0 h-[54px] rounded-full items-center justify-center gap-1"} onPress={()=>go(props.item.page)}>
+    "flex-1 min-w-0 h-[52px] rounded-full items-center justify-center gap-1"} onPress={()=>go(props.item.page)}>
     <View style={{scale}}><Glyph name={props.item.glyph} tone={props.selected()?accent:muted}/></View>
     <Text class={(props.desktop?"text-sm":"text-xs")+" font-semibold "+(props.selected()?accent:muted)}>{props.item.label}</Text>
   </Button>;
@@ -480,7 +506,7 @@ function Nav() {
     else void visibility.timing(+next,{duration:300,easing:next?[0,.0,.2,1]:[.4,0,1,1]});
   });
   const items=nav;
-  const lensWidth=()=>Math.max(0,(width()-8)/4);
+  const lensWidth=()=>Math.max(0,(width()-10)/4);
   const availableWidth=()=>Math.max(0,windowSize().width-safeArea().left-safeArea().right);
   return wide()?<View testID="main-navigation" class="w-[210px] gap-2 p-3" style={{backgroundColor:palette().block+(preferences().sidebarBlur?"d9":"ff"),backdropFilter:preferences().sidebarBlur?"blur(16px)":undefined}}>
     <Text class={"text-xl font-semibold p-3 "+ink}>Relay</Text>
@@ -496,7 +522,7 @@ function Nav() {
         boxShadow:preferences().floating?"0 2px 7px #00000016, 0 7px 18px #00000020":"0 -1px 7px #00000010",
         backdropFilter:preferences().floating&&preferences().glass!=="none"?`blur(${preferences().glass==="ultra"?24:12}px)`:undefined}}
       onLayout={({bounds})=>width.set(bounds.size.width)}>
-      <View testID="dock-selection" class="absolute top-1 left-1 h-[54px] rounded-full bg-accent" style={{width:lensWidth(),pointerEvents:"none",transform:[{translateX:position.mul(lensWidth())}]}}/>
+      <View testID="dock-selection" class="absolute top-1 left-1 h-[52px] rounded-full bg-accent" style={{width:lensWidth(),pointerEvents:"none",transform:[{translateX:position.mul(lensWidth())}]}}/>
       {items.map(item=><NavItem item={item} selected={()=>navSelected(item.page)} desktop={false}/>)}
     </View>
   </View>;

@@ -47,8 +47,8 @@ function Toggle(props:{label:string;value:boolean;change:(value:boolean)=>void;d
   return <View class={row}><Text class="flex-1 min-w-0 text-base text-foreground">{props.label}</Text><Switch accessibilityLabel={props.label} checked={props.value} disabled={props.disabled} onChange={({checked})=>props.change(checked)}
     trackClass="w-12 h-7 rounded-full bg-muted checked:bg-primary p-1" thumbClass="w-5 h-5 rounded-full bg-card checked:bg-primary-foreground checked:translate-x-5 transition-transform duration-200"/></View>;
 }
-function Entry(props:{label:string;summary:string;action:()=>void;disabled?:boolean}) {
-  return <Button accessibilityLabel={props.label} disabled={props.disabled} class={row+" active:bg-accent active:scale-[0.985] transition-transform duration-150 motion-reduce:transition-none"} onPress={props.action}><View class="flex-1 min-w-0 gap-1"><Text class="text-base text-foreground">{props.label}</Text><Text class="text-sm text-muted-foreground" style={{numberOfLines:2}}>{props.summary}</Text></View><Text class="text-xl text-muted-foreground">›</Text></Button>;
+function Entry(props:{label:string;summary?:string;action:()=>void;disabled?:boolean}) {
+  return <Button accessibilityLabel={props.label} disabled={props.disabled} class={row+" active:bg-accent active:scale-[0.985] transition-transform duration-150 motion-reduce:transition-none"} onPress={props.action}><View class="flex-1 min-w-0 gap-1"><Text class="text-base text-foreground">{props.label}</Text>{props.summary?<Text class="text-sm text-muted-foreground" style={{numberOfLines:2}}>{props.summary}</Text>:null}</View><Text class="text-xl text-muted-foreground">›</Text></Button>;
 }
 function openField(value:Editor) {
   draft.set(Array.isArray(value.value)?value.value.join("\n"):value.value===null?"":String(value.value));
@@ -132,7 +132,7 @@ function DesktopFields(props:ToolProps&{settings:Settings;effectiveIpv6:boolean}
       {props.systemProxy()?<Text class="px-4 py-2 text-xs text-muted-foreground">关闭系统代理后可修改 PAC 和绕过域名</Text>:null}
       <Toggle label="PAC 模式" value={props.settings.pacMode} disabled={sysLocked()} change={value=>void save(props,{pacMode:value})}/>
       {props.settings.pacMode?field({title:"PAC 脚本",key:"pacScript",value:props.settings.pacScript,kind:"text",reset:defaultPac},sysLocked()):field({title:"绕过域名",key:"bypassDomain",value:props.settings.bypassDomain,kind:"lines"},sysLocked())}
-      {windows?<Entry label="UWP 回环豁免" summary="查看或管理应用回环访问" disabled={props.busy()} action={()=>void openLoopback(props)}/>:null}
+      {windows?<Entry label="UWP 回环豁免" disabled={props.busy()} action={()=>void openLoopback(props)}/>:null}
     </View></Section>
     <Section title="选项"><View>
       <EditField {...props} item={{title:"IPv6",key:"coreIpv6",value:props.settings.coreIpv6,kind:"options",options:overrideChoices}} summary={props.settings.coreIpv6===null?inherited+" · "+(props.effectiveIpv6?"启用":"关闭"):undefined} disabled={props.busy()}/>

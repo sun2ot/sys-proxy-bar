@@ -2,7 +2,8 @@ import { Canvas, Clipboard, List, Scroll, computed, effect, host, signal, Text, 
 import { palette } from "./theme";
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
-import { AlertDialog, Button, Input, Menu, MenuItem, Sheet } from "nsh/base";
+import { LiquidMenu as Menu } from "./popup-content";
+import { AlertDialog, Button, Input, MenuItem, Sheet } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 
 type Metadata = {
@@ -355,6 +356,7 @@ export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) 
   const logs=computed(()=>props.logs().map(parseLog).reverse());
   const source=()=>following()?logs():paused();
   const sources=computed(()=>Array.from(new Set(source().map(log=>log.route?.app||log.source).filter(Boolean))));
+  const hasSources=computed(()=>sources().length>0);
   const visible=computed(()=>source().filter(log=>(!filter()||log.level===filter()) && (!sourceFilter()||log.source===sourceFilter()||log.route?.app===sourceFilter()) &&
     [log.message,log.level,log.source,log.time].join(" ").toLowerCase().includes(search().trim().toLowerCase())));
   const level=signal<LogLevel|null>(null);
@@ -393,7 +395,7 @@ export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) 
         <Choice label="全部" selected={!filter()} action={()=>filter.set("")}/>
         {levels.filter(level=>level!=="silent").map(level=><Choice label={level} selected={filter()===level} action={()=>filter.set(level)}/>)}
       </Menu>
-      {sources().length?<Menu presentation="popover" align="start" offset={8} margin={16} popupClass={popup} {...popupMotion("top left")} trigger={<Tool label="日志来源筛选" text={sourceFilter()? "已筛选 ▾":"来源 ▾"} selected={!!sourceFilter()}/>}>
+      {hasSources()?<Menu presentation="popover" align="start" offset={8} margin={16} popupClass={popup} {...popupMotion("top left")} trigger={<Tool label="日志来源筛选" text={sourceFilter()? "已筛选 ▾":"来源 ▾"} selected={!!sourceFilter()}/>}>
         <Choice label="全部来源" selected={!sourceFilter()} action={()=>sourceFilter.set("")}/>
         {sources().map(value=><Choice label={value} selected={sourceFilter()===value} action={()=>sourceFilter.set(value)}/>)}
       </Menu>:null}
