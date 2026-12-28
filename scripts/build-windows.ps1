@@ -1,3 +1,4 @@
+param([string]$InnoSetupCompiler = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Push-Location $root
@@ -8,5 +9,5 @@ try {
     if ($LASTEXITCODE) { throw 'Windows build failed' }
     Copy-Item target/release/relay-desktop.exe build/components/windows/Relay.exe -Force
     Copy-Item LICENSE build/components/windows -Force
-    Compress-Archive -Path build/components/windows/* -DestinationPath build/Relay-windows-x64.zip -Force
+    & "$PSScriptRoot/package-windows.ps1" -InnoSetupCompiler $InnoSetupCompiler
 } finally { Pop-Location }
