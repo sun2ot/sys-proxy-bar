@@ -1,0 +1,103 @@
+name: Rust platform feature contracts
+on:
+  pull_request:
+    paths:
+      - 'Cargo.*'
+      - 'apps/**'
+      - 'crates/**'
+      - 'scripts/**'
+      - 'ui/**'
+      - '.github/workflows/platform-features.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.*'
+      - 'apps/**'
+      - 'crates/**'
+      - 'scripts/**'
+      - 'ui/**'
+      - '.github/workflows/platform-features.yml'
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: ${{ matrix.platform }} / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows
+            target: x86_64-pc-windows-msvc
+            package: relay-desktop
+          - os: ubuntu-24.04
+            platform: linux
+            target: x86_64-unknown-linux-gnu
+            package: relay-linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux native UI dependencies
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add ${{ matrix.target }}
+      - name: Verify selected launcher and NSH backend
+        shell: bash
+        run: |
+          cargo tree --locked -p ${{ matrix.package }} --no-default-features --features ${{ matrix.platform }} --target ${{ matrix.target }} --depth 1
+          cargo check --locked -p ${{ matrix.package }} --no-default-features --features ${{ matrix.platform }} --target ${{ matrix.target }}
+          cargo tree --locked --manifest-path apps/desktop-ui/Cargo.toml --no-default-features --features ${{ matrix.platform }} --target ${{ matrix.target }} --depth 1
+          cargo check --locked --manifest-path apps/desktop-ui/Cargo.toml --no-default-features --features ${{ matrix.platform }} --target ${{ matrix.target }}
+      - name: Reject missing, mismatched and combined core features
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          for requested in '' windows linux,android; do
+            args=()
+            if [[ -n "$requested" ]]; then args+=(--features "$requested"); fi
+            log=$(mktemp)
+            if cargo check --locked -p relay-core --no-default-features --target x86_64-unknown-linux-gnu "${args[@]}" >"$log" 2>&1; then
+              cat "$log"
+              echo "Unexpected success with platform features: $requested"
+              exit 1
+            fi
+            grep -F 'Relay requires exactly one matching target feature' "$log"
+          done
+      - name: Run platform and shared core tests
+        shell: bash
+        run: |
+          cargo test --locked -p relay-core --no-default-features --features ${{ matrix.platform }} --target ${{ matrix.target }} --lib
+          cargo test --locked -p ${{ matrix.package }} --no-default-features --features ${{ matrix.platform }} --target ${{ matrix.target }}
+  android:
+    name: android / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, x86_64-linux-android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust and Android NDK
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add ${{ matrix.target }}
+          sdkmanager 'ndk;27.2.12479018'
+      - name: Build the selected JNI library
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ndk="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          suffix=${TARGET//-/_}
+          clang="$ndk/${TARGET}29-clang"
+          cargo tree --locked -p relay-android --no-default-features --features android --target "$TARGET" --depth 1
+          env "CC_$suffix=$clang" "AR_$suffix=$ndk/llvm-ar" \
+            "CARGO_TARGET_${suffix^^}_LINKER=$clang" \
+            "CARGO_TARGET_${suffix^^}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --locked --release -p relay-android --no-default-features --features android --target "$TARGET"

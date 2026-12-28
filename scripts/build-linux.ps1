@@ -29,7 +29,7 @@ try {
         $build.WorkingDirectory = $root
         $build.Environment['PATH'] = "$(Split-Path $zig);$env:PATH"
         $build.Environment['CARGO_TARGET_DIR'] = "$root/build/linux-target"
-        foreach ($argument in 'zigbuild','--locked','--release','-p','relay-linux','--target','x86_64-unknown-linux-gnu.2.35') {
+        foreach ($argument in 'zigbuild','--locked','--release','-p','relay-linux','--no-default-features','--features','linux','--target','x86_64-unknown-linux-gnu.2.35') {
             $build.ArgumentList.Add($argument)
         }
         $process = [Diagnostics.Process]::Start($build)
@@ -38,7 +38,7 @@ try {
         $binary = "$root/build/linux-target/x86_64-unknown-linux-gnu/release/relay-linux"
     }
     if (!$IsWindows) {
-        cargo build --locked --release -p relay-linux --target x86_64-unknown-linux-gnu --target-dir build/linux-target
+        cargo build --locked --release -p relay-linux --no-default-features --features linux --target x86_64-unknown-linux-gnu --target-dir build/linux-target
         if ($LASTEXITCODE) { throw 'Linux build failed' }
         $binary = "$root/build/linux-target/x86_64-unknown-linux-gnu/release/relay-linux"
     }
