@@ -60,7 +60,7 @@ nsh test ui/*.test.tsx
 
 产物为 `build/Relay-0.2.8-windows-x64-setup.exe` 和同名 `.sha256` 校验文件。开发时可以直接启动 `build/components/windows/Relay.exe`；用户发行必须使用安装程序，不再交付便携 ZIP。
 
-Linux deb 的原生窗口 runner 需要在支持 GTK4 4.14+ 的 Linux 构建环境编译。Windows 仍可交叉构建托盘与 Rust 核心，但打包原生窗口时必须传入已在 Linux 编译的 runner（`-LinuxUiBinary`）。需要 PowerShell 7、Rust 1.97 以上和 Python 3.11 以上。脚本在 `build/tooling` 安装固定版本的 Zig 和 cargo-zigbuild，交叉编译到 Linux amd64、glibc 2.35 基线，再生成标准 Debian 包。Linux 主机需 GTK4 4.14+ 开发库，可用 PowerShell 7 执行同一脚本，使用本机 Rust 编译器构建。
+Linux deb 的原生窗口 runner 需要在支持 GTK4 4.14+ 的 Linux 构建环境编译。Windows 仍可交叉构建托盘与 Rust 核心，但打包原生窗口时必须传入已在 Linux 编译的 runner（`-LinuxUiBinary`）。需要 PowerShell 7、Rust 1.97 以上和 Python 3.11 以上。脚本在 `build/tooling` 安装固定版本的 Zig 和 cargo-zigbuild，交叉编译到 Linux amd64、glibc 2.35 基线，再生成标准 Debian 包。Linux 主机需 GTK4 4.14+ 开发库，可用 PowerShell 7 执行同一脚本，使用本机 Rust 编译器构建。完整 0.2.8 DEB 发行包的已验证运行库基线为 glibc 2.39（仅交叉编译的托盘程序可使用 2.35 基线），另需 libgcc-s1；目标为 Kubuntu 26.04。
 
 ```powershell
 ./scripts/build-linux.ps1 -Python python
