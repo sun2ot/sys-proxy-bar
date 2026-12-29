@@ -27,11 +27,17 @@ fn stopped_proxy_preview_has_real_nodes_and_delay_without_traffic_listeners() ->
     let dns_probe = UdpSocket::bind("127.0.0.1:0")?;
     let dns_port = dns_probe.local_addr()?.port();
     drop(dns_probe);
+    let tunnel_probe = TcpListener::bind("127.0.0.1:0")?;
+    let tunnel_port = tunnel_probe.local_addr()?.port();
+    drop(tunnel_probe);
+    let website = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let website_addr = website.server_addr().to_string();
 
     let yaml = serde_yaml::to_string(&json!({
         "mode":"rule", "mixed-port":mixed, "allow-lan":true, "dns":{"enable":true,
-            "listen":format!("127.0.0.1:{dns_port}"), "nameserver":["223.5.5.5"]},
-        "listeners":[{"name":"extra","type":"socks","listen":"127.0.0.1","port":extra}],
+            "listen":format!("0.0.0.0:{dns_port}"), "nameserver":["223.5.5.5"]},
+        "listeners":[{"name":"extra","type":"socks","port":extra}],
+        "tunnels":[format!("tcp,0.0.0.0:{tunnel_port},{website_addr},DIRECT")],
         "proxy-providers":{"sample":{"type":"inline","payload":[{"name":"provider direct","type":"direct"}]}},
         "proxy-groups":[
             {"name":"primary","type":"select","proxies":["REJECT","DIRECT"]},
@@ -62,12 +68,12 @@ fn stopped_proxy_preview_has_real_nodes_and_delay_without_traffic_listeners() ->
     let no_takeover = || {
         assert!(TcpStream::connect(("127.0.0.1", mixed)).is_err());
         assert!(TcpStream::connect(("127.0.0.1", extra)).is_err());
+        assert!(TcpStream::connect(("127.0.0.1", tunnel_port)).is_err());
         assert!(UdpSocket::bind(("127.0.0.1", dns_port)).is_ok());
     };
     no_takeover();
 
-    let website = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/probe", website.server_addr());
+    let url = format!("http://{website_addr}/probe");
     let (done, stop) = std::sync::mpsc::channel();
     let server = thread::spawn(move || {
         let mut requests = 0;
@@ -96,8 +102,6 @@ fn stopped_proxy_preview_has_real_nodes_and_delay_without_traffic_listeners() ->
         .as_u64()
         .is_some_and(|value| value > 0));
     no_takeover();
-    done.send(())?;
-    assert!(server.join().unwrap() >= 2);
 
     let selected =
         engine.native_command("proxy-select", json!({"group":"primary","name":"DIRECT"}))?;
@@ -115,6 +119,20 @@ fn stopped_proxy_preview_has_real_nodes_and_delay_without_traffic_listeners() ->
     assert_eq!(running["status"]["running"], true);
     assert_eq!(running["runtime"]["proxies"][0]["now"], "DIRECT");
     assert!(TcpStream::connect(("127.0.0.1", mixed)).is_ok());
+    // The actual Mihomo listener and DNS remain usable locally; the profile's
+    // wildcard/omitted addresses must not expose them on other interfaces.
+    assert!(TcpStream::connect(("127.0.0.1", extra)).is_ok());
+    assert!(TcpStream::connect(("127.0.0.2", extra)).is_err());
+    assert!(UdpSocket::bind(("127.0.0.1", dns_port)).is_err());
+    assert!(UdpSocket::bind(("127.0.0.2", dns_port)).is_ok());
+    assert!(TcpStream::connect(("127.0.0.2", tunnel_port)).is_err());
+    let response = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .build()
+        .get(&format!("http://127.0.0.1:{tunnel_port}/probe"))
+        .timeout(Duration::from_secs(3))
+        .call()?;
+    assert_eq!(response.status(), 204);
 
     let stopped = engine.native_command("stop", json!({}))?;
     assert_eq!(stopped["status"]["running"], false);
@@ -122,5 +140,7 @@ fn stopped_proxy_preview_has_real_nodes_and_delay_without_traffic_listeners() ->
     no_takeover();
     let original = engine.native_command("profile-read", json!({"id":id}))?;
     assert_eq!(original["yaml"], yaml);
+    done.send(())?;
+    assert!(server.join().unwrap() >= 3);
     Ok(())
 }

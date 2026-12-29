@@ -121,6 +121,13 @@ pub fn install_ui(source: &Path, target: &Path) -> Result<()> {
 impl Engine {
     pub fn open(dir: PathBuf, binary: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir)?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Previous releases created the data directory using the user's
+            // default umask. Protect old as well as newly created core files.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -859,4 +866,18 @@ mod controller_tests {
         );
         Ok(())
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn an_existing_data_directory_becomes_private() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("legacy");
+    fs::create_dir(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    let engine = Engine::open(dir.clone(), root.path().join("mihomo"))?;
+    assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+    drop(engine);
+    Ok(())
 }
