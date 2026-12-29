@@ -1,5 +1,7 @@
 #![cfg(any(windows, target_os = "linux"))]
-use anyhow::{ensure, Context, Result};
+#[cfg(any(windows, feature = "legacy-web"))]
+use anyhow::ensure;
+use anyhow::{Context, Result};
 use relay_core::Engine;
 #[cfg(feature = "legacy-web")]
 use relay_core::{install_ui, serve};

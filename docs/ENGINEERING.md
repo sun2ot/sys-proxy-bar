@@ -71,7 +71,7 @@ Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据�
 | pkexec、Polkit 认证代理、libcap2-bin、Python、CA 证书 | TUN 授权和受控提权工具，不强推重复 KDE 认证代理 |
 | systemd | 用户服务、状态恢复与开机自启动 |
 
-移除直接 `xdg-utils`（NSH URL 使用 GTK/GIO，不使用未配置的传入 URL 关联）及 Ubuntu Essential 的冗余 `util-linux` 声明（仍有系统自带 runuser）。Xvfb/Openbox/ImageMagick/strace/Plasma workspace 属于一次性原生 CI 测试环境，不属于发行包 Depends。普通包不再包含 zashboard 网页资源、同步旧依赖和备用网页渲染；Linux launcher 有效普通/构建依赖树从 146 项降至 122 项（含 Rust 构建依赖计数，非 apt 软件包数量）。
+移除直接 `xdg-utils`（NSH URL 使用 GTK/GIO，不使用未配置的传入 URL 关联）及 Ubuntu Essential 的冗余 `util-linux` 声明（仍有系统自带 runuser）。Xvfb/Openbox/ImageMagick/strace/Plasma workspace 属于一次性原生 CI 测试环境，不属于发行包 Depends。普通包不再包含 zashboard 网页资源、同步旧依赖和备用网页渲染；Linux launcher 有效普通/构建依赖树从用户最新 main 的 147 项（移除 fs2 后 146 项）降至 122 项（含 Rust 构建依赖计数，非 apt 软件包数量）。使用同一批实际 launcher/NSH 二进制、Mihomo/Geo 资源进行 DEB 打包 A/B，单独移除旧网页资源使包从 72,064,586 B 降至 62,524,440 B（约 9.1 MiB），安装空间少 11,895 KiB；不是最终版本的跨版本体积对比。
 
 | 组件 | 此版决策 |
 | --- | --- |
@@ -84,7 +84,7 @@ Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据�
 | serde_json、serde、uuid、libc、tiny_http、Tokio、Rustls | 升级到核对的兼容补丁版本；旧网页专用 S3/ZIP 隔离至显式兼容特性 |
 | JDK17、NDK r27d、Build Tools 35.0.1 | 使用项目现有 JDK/NDK/SDK 系列最新可验证补丁（NDK r30 是最新 LTS，暂不改换主版本）；保留 Android 系统/API 行为边界 |
 
-`ureq 2.12.1` 等涉及 API/平台兼容的跨大版本升级不与本轮异步重构混在一起。成熟但仍承担实际功能的库不因版本号小而删除。版本核对以 [crates.io](https://crates.io/)、[NSH releases](https://github.com/longbridge/nsh/releases)、[Mihomo releases](https://github.com/MetaCubeX/mihomo/releases)、[Go downloads](https://go.dev/dl/)、[RustSec](https://rustsec.org/advisories/) 和目标 Ubuntu 软件包索引为准，不能将一次审计说成永久无漏洞。
+`ureq 2.12.1`（上游 3.6.1）、`sha2 0.10.9`（0.11.3）、`windows-sys 0.59`（0.101）、`jni 0.21.1`（0.22.5）等涉及 API/平台兼容的跨版本升级不与本轮异步重构混在一起；其当前兼容分支已核对。旧兼容特性中的 rusty-s3/ZIP 不参与正式二进制构建。成熟但仍承担实际功能的库不因版本号小而删除。版本核对以 [crates.io](https://crates.io/)、[NSH releases](https://github.com/longbridge/nsh/releases)、[Mihomo releases](https://github.com/MetaCubeX/mihomo/releases)、[Go downloads](https://go.dev/dl/)、[RustSec](https://rustsec.org/advisories/) 和目标 Ubuntu 软件包索引为准，不能将一次审计说成永久无漏洞。
 
 ## 已识别的技术债（下一阶段按优先级处理）
 
