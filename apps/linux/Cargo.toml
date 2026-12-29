@@ -13,8 +13,8 @@ anyhow.workspace = true
 relay-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ksni = { version = "0.3", optional = true, features = ["blocking"] }
-signal-hook = { version = "0.3", optional = true }
+ksni = { version = "0.4", optional = true, default-features = false, features = ["blocking", "tokio"] }
+signal-hook = { version = "0.4", optional = true, default-features = false }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

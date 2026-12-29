@@ -51,7 +51,7 @@ impl ksni::Tray for Tray {
         "Relay".into()
     }
 
-    fn activate(&mut self, _horizontal: i32, _vertical: i32) {
+    fn activate(&mut self, _horizontal: i32, _vertical: i32, _xdg_token: Option<String>) {
         let _ = self.actions.send(Action::Home);
     }
 
@@ -86,7 +86,7 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: "打开 Relay".into(),
                 icon_name: "relay".into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _xdg_token| {
                     let _ = tray.actions.send(Action::Home);
                 }),
                 ..Default::default()
@@ -101,7 +101,7 @@ impl ksni::Tray for Tray {
                     "relay-menu-checkbox-off"
                 }
                 .into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _xdg_token| {
                     let _ = tray.actions.send(Action::System);
                 }),
                 ..Default::default()
@@ -115,7 +115,7 @@ impl ksni::Tray for Tray {
                     "relay-menu-checkbox-off"
                 }
                 .into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _xdg_token| {
                     let _ = tray.actions.send(Action::Tun);
                 }),
                 ..Default::default()
@@ -125,7 +125,7 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: "退出".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _xdg_token| {
                     let _ = tray.actions.send(Action::Exit);
                 }),
                 ..Default::default()
@@ -272,6 +272,7 @@ pub fn run() -> Result<()> {
         actions: actions.clone(),
         state: State::default(),
     }
+    .xdg_token_timeout(Duration::ZERO)
     .spawn()?;
     let mut ui = DesktopUi::new("/usr/lib/relay/relay-native-ui".into(), ui_startup_log)?;
     if let Err(error) = open_home(&mut ui, &actions) {
@@ -311,7 +312,7 @@ pub fn run() -> Result<()> {
                 "无法报告 Relay 服务已就绪"
             );
         }
-        while !stopped.load(Ordering::Relaxed) && !handle.is_closed() {
+        while !stopped.load(Ordering::Relaxed) && !handle.is_stopped() {
             let action = receiver.recv_timeout(Duration::from_secs(2)).ok();
             if stopped.load(Ordering::Relaxed) || matches!(action, Some(Action::Exit)) {
                 break;
