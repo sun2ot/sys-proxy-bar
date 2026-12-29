@@ -142,7 +142,7 @@ cargo test -p relay-core --no-default-features --features windows --target x86_6
 
 旧网页设置、S3/WebDAV 同步及 zashboard 仅用于明确启用的 `legacy-web` 兼容测试，不包含在当前发行包。对应历史测试可先运行 `./scripts/components.ps1 windows -LegacyWeb`，再使用 `--features windows,legacy-web`；Linux PAC 服务仍为正式功能。
 
-Windows 的 `wininet_request_and_restore` 忽略测试会短暂切换当前用户系统代理，须在独立测试环境执行后确认恢复。统一 CI 在 pull request、main 更新、手动运行时检查 NSH 与 Rust 平台 feature，生成 Windows x64 安装程序、Kubuntu amd64 DEB 及 Android ARM64 测试 APK，并验证实际包内容。桌面原生安装包通过以下回归：`scripts/test-windows-launch.ps1` 和 `scripts/test-linux-launch.sh` 验证实际安装的应用、窗口与生命周期，不在日常代理会话执行。
+Windows 的 `wininet_request_and_restore` 忽略测试会短暂切换当前用户系统代理，须在独立测试环境执行后确认恢复。统一 CI 在 pull request、main 更新、手动运行时检查 NSH 与 Rust 平台 feature，生成 Windows x64 安装程序、Kubuntu amd64 DEB 及 Android ARM64 测试 APK，并验证实际包内容。`scripts/test-windows-launch.ps1` 和 `scripts/test-linux-launch.sh` 在隔离环境验证实际安装的主窗口、真实 host IPC、核心和正常退出；KDE/GSettings、WinINet 代理恢复保留原生测试。不在每次构建执行截图、最小化/托盘恢复、同版本重装或完整卸载；改动相关实现时再进行专项验证，不在日常代理会话执行。
 
 故障反馈请开 [Issue](https://github.com/sun2ot/sys-proxy-bar/issues)，说明版本、平台、复现步骤。桌面主窗口未出现时，可附用户数据目录的 `ui-startup.log`；分享日志前不要包含订阅地址或控制器密钥。
 
