@@ -134,6 +134,9 @@ try {
     $window = Wait-Until 'visible installed NSH main window' { Find-RelayMain }
     Wait-Until 'real host snapshot from installed UI' { (SnapshotCount) -ge 1 } | Out-Null
     Write-Host "Visible native UI and real host snapshot verified (HWND $window)"
+    Wait-Until 'real Mihomo process for startup memory sample' { Get-Process mihomo -ErrorAction SilentlyContinue } | Out-Null
+    $processMemory = @(Get-Process Relay,Relay-ui,mihomo | Select-Object ProcessName,Id,WorkingSet64,PrivateMemorySize64)
+    $processMemory | ConvertTo-Json | Set-Content -LiteralPath 'build/windows-process-memory.json' -Encoding utf8
     if (!(RelayLifetimeExists)) { throw 'Installer lifecycle marker missing while Relay is running' }
     $blocked = Run-Installer
     if ($blocked.ExitCode -eq 0) { throw 'Installer replaced an active application' }

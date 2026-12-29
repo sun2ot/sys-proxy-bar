@@ -125,6 +125,8 @@ timeout 6s xdotool windowactivate --sync "$window"
 import -window "$window" /out/launch-window.png
 python3 /trace-check.py
 grep -F 'Relay UI host snapshot ready' "$HOME/.local/share/relay/ui-startup.log"
+# Record real per-process resident/virtual memory in KiB for release comparisons.
+ps -o pid,rss,vsz,comm -p "$launcher,$ui,$(cat /out/core-pid.txt)" | tee /out/process-memory-startup.txt
 # Minimize an existing UI then activate from the tray/service again.
 first_ui="$ui"
 xdotool windowminimize "$window"
@@ -175,6 +177,7 @@ done
 test "$(grep -Fc 'Relay UI host snapshot ready' "$HOME/.local/share/relay/ui-startup.log")" -ge 2
 python3 /trace-check.py
 import -window "$window" /out/reopened-window.png
+ps -o pid,rss,vsz,comm -p "$launcher,$ui,$(cat /out/core-pid.txt)" | tee /out/process-memory-reopen.txt
 old_launcher="$launcher"
 old_ui="$ui"
 old_core=$(cat /out/core-pid.txt)

@@ -177,6 +177,7 @@ jobs:
           path: |
             build/windows-smoke.png
             build/windows-ui-startup.log
+            build/windows-process-memory.json
           if-no-files-found: warn
           retention-days: 14
       - name: Preserve successful build cache
