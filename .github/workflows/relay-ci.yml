@@ -274,7 +274,9 @@ jobs:
           cargo test "${args[@]}" -p relay-core --features linux --lib
           cargo test "${args[@]}" -p relay-core --features linux --test runtime native_commands_use_real_mihomo -- --ignored --test-threads=1
           cargo test "${args[@]}" -p relay-core --features linux --test snapshot_scope -- --include-ignored --test-threads=1
-          RELAY_TEST_EMBED_CORE="$(realpath build/components/linux/mihomo)" cargo test "${args[@]}" -p relay-core --features linux --test preview -- --ignored --test-threads=1
+          mkdir -p build/testing
+          cp build/components/linux/mihomo build/testing/mihomo
+          cargo test "${args[@]}" -p relay-core --features linux --test preview --test rules --test dns --test network -- --ignored --test-threads=1
           python3 apps/linux/tests/test_relay_helper.py
           cargo test "${args[@]}" -p relay-linux --features linux
           test_binary=$(cargo test "${args[@]}" -p relay-linux --features linux --no-run --message-format=json | python3 -c 'import json, sys; print(next(x["executable"] for x in list(map(json.loads, sys.stdin)) if x.get("reason") == "compiler-artifact" and x.get("executable") and x["target"]["name"] == "relay-linux" and x["profile"]["test"]))')
