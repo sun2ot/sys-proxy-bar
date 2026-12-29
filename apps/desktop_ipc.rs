@@ -222,10 +222,11 @@ impl DesktopUi {
         thread::spawn(move || {
             let mut snapshot_logged = false;
             for response in receive {
-                let result = match response.result {
-                    Ok(value) => json!({"id": response.id, "result": value}),
-                    Err(error) => json!({"id": response.id, "error": error}),
-                };
+                let mut result = json!({"id": response.id});
+                match response.result {
+                    Ok(value) => result["result"] = value,
+                    Err(error) => result["error"] = Value::String(error),
+                }
                 if serde_json::to_writer(&mut output, &result).is_err()
                     || output
                         .write_all(b"\n")

@@ -58,12 +58,12 @@ fn run() -> Result<()> {
         let mut output = io::stdout().lock();
         let mut next_id = 0u64;
         for call in receive {
+            next_id += 1;
+            let request = json!({"id":next_id,"name": call.name(), "data": call.data()});
             let mut calls = write_pending.0.lock().unwrap();
             while calls.len() >= 16 {
                 calls = write_pending.1.wait(calls).unwrap();
             }
-            next_id += 1;
-            let request = json!({"id":next_id,"name": call.name(), "data": call.data()});
             calls.insert(next_id, call);
             drop(calls);
             let written = (|| -> Result<()> {
