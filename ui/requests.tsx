@@ -35,7 +35,9 @@ const observed = signal<ObservedConnection[]>([]);
 // in-memory history of observed trackers, never invent a missed event or exact
 // close time. UUID, not destination, identifies a connection.
 export function recordConnections(connections: Connection[], at = Date.now()) {
-  const old = new Map(observed().map(r => [r.connection.id, r]));
+  const previousRecords = observed();
+  if (!connections.length && previousRecords.every(record=>record.endedObserved!=null)) return;
+  const old = new Map(previousRecords.map(r => [r.connection.id, r]));
   const current = new Set(connections.map(c => c.id));
   const live = connections.map(c => {
     const previous = old.get(c.id);
@@ -50,7 +52,7 @@ export function recordConnections(connections: Connection[], at = Date.now()) {
       up: rate("upload"), down: rate("download"),
     };
   });
-  const closed = observed().filter(r => !current.has(r.connection.id))
+  const closed = previousRecords.filter(r => !current.has(r.connection.id))
     .map(r => r.endedObserved != null ? r : {...r, endedObserved: at, up: undefined, down: undefined})
     .sort((a,b) => b.endedObserved! - a.endedObserved!)
     .slice(0, Math.max(0,HISTORY_LIMIT - live.length));
@@ -266,13 +268,16 @@ function ConnectionHeader(props: {sort: () => SortState; onSort: (column: SortCo
   </View>;
 }
 
+const requestFilters={
+  search:signal(""), status:signal<typeof statuses[number]>("全部"), sort:signal<SortState>({column:"time",direction:"desc"}),
+  processFilter:signal(""), hiddenHost:signal("")
+};
 export function RequestsPage(props:Props&{active:()=>boolean}) {
-  const search=signal(""), status=signal<typeof statuses[number]>("全部"), sort=signal<SortState>({column:"time",direction:"desc"});
+  const {search,status,sort,processFilter,hiddenHost}=requestFilters;
   const selected=signal<ObservedConnection|null>(null);
   const detailOpen=signal(false);
   const detailTab=signal<"info"|"timeline">("info");
   const selectedRecord=computed(()=>observed().find(r=>r.connection.id===selected()?.connection.id)??selected());
-  const processFilter=signal(""), hiddenHost=signal("");
   const follow=signal(true);
   const paused=signal<ObservedConnection[]>([]);
   const tableWidth=signal(0);
@@ -287,15 +292,14 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
   const all=()=>follow()?observed():paused();
   const active=computed(()=>observed().filter(r=>r.endedObserved==null).length);
   const shown=computed(()=>{
-    const term=search().trim().toLowerCase();
+    const term=search().trim().toLowerCase(), selectedStatus=status(), selectedProcess=processFilter(), excludedHost=hiddenHost();
+    const current=sort(), direction=current.direction==="asc"?1:-1;
     return all().filter(r=>{
       const c=r.connection;
-      if(status()==="活动" && r.endedObserved!=null || status()==="已关闭" && r.endedObserved==null) return false;
-      if(processFilter() && process(c)!==processFilter() || hiddenHost() && title(c)===hiddenHost()) return false;
+      if(selectedStatus==="活动" && r.endedObserved!=null || selectedStatus==="已关闭" && r.endedObserved==null) return false;
+      if(selectedProcess && process(c)!==selectedProcess || excludedHost && title(c)===excludedHost) return false;
       return !term || [title(c),process(c),c.metadata?.destinationIP,rule(c),...(c.chains??[])].join(" ").toLowerCase().includes(term);
     }).sort((a,b)=>{
-      const current=sort();
-      const direction=current.direction==="asc"?1:-1;
       if(current.column==="target")return direction*title(a.connection).localeCompare(title(b.connection),undefined,{numeric:true,sensitivity:"base"});
       if(current.column==="upload")return direction*((a.connection.upload??0)-(b.connection.upload??0));
       if(current.column==="uploadSpeed")return direction*((a.up??0)-(b.up??0));
@@ -387,13 +391,15 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
 
 type LogRoute = {source:string;app?:string;destination:string;rule?:string;proxy:string;error?:string};
 type ParsedLog = {id:string;text:string;level:string;time:string;source:string;message:string;route?:LogRoute};
+const endpointPattern="((?:\\[[^\\]]+\\]|[^\\s\\[\\]()]+):\\d+|concord)(?:\\((.*?)\\))?";
+const sentRoute=new RegExp("^"+endpointPattern+" --> (\\S+) (?:(?:match (.+?)|(doesn't match any rule)) )?using (.+)$");
+const failedRoute=new RegExp("^dial (.+?) (?:\\(match (.+?)\\) )?"+endpointPattern+" --> (\\S+) error: (.+)$","s");
 function logRoute(message:string):LogRoute|undefined {
   const body=message.replace(/^\[[^\]]+\]\s+/,"");
   // Mihomo tunnel success and dial-error log formats. Keep other lines intact.
-  const endpoint="((?:\\[[^\\]]+\\]|[^\\s\\[\\]()]+):\\d+|concord)(?:\\((.*?)\\))?";
-  const sent=body.match(new RegExp("^"+endpoint+" --> (\\S+) (?:(?:match (.+?)|(doesn't match any rule)) )?using (.+)$"));
+  const sent=body.match(sentRoute);
   if(sent)return {source:sent[1],app:sent[2],destination:sent[3],rule:sent[4]??sent[5],proxy:sent[6]};
-  const failed=body.match(new RegExp("^dial (.+?) (?:\\(match (.+?)\\) )?"+endpoint+" --> (\\S+) error: (.+)$","s"));
+  const failed=body.match(failedRoute);
   if(failed)return {source:failed[3],app:failed[4],destination:failed[5],rule:failed[2],proxy:failed[1],error:failed[6]};
   return undefined;
 }
@@ -423,15 +429,19 @@ function LogDetail(props:Props&{log:ParsedLog;close:()=>void}) {
   </View>;
 }
 type LogLevel = {level:string;inherited:boolean};
+const logFilters={search:signal(""),filter:signal(""),sourceFilter:signal(""),following:signal(true),paused:signal<ParsedLog[]>([])};
 export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) {
-  const search=signal(""), filter=signal(""), sourceFilter=signal(""), selected=signal<ParsedLog|null>(null);
-  const following=signal(true), paused=signal<ParsedLog[]>([]), detailOpen=signal(false);
+  const {search,filter,sourceFilter,following,paused}=logFilters;
+  const selected=signal<ParsedLog|null>(null), detailOpen=signal(false);
   const logs=computed(()=>props.logs().map(parseLog).reverse());
   const source=()=>following()?logs():paused();
   const sources=computed(()=>Array.from(new Set(source().map(log=>log.route?.app||log.source).filter(Boolean))));
   const hasSources=computed(()=>sources().length>0);
-  const visible=computed(()=>source().filter(log=>(!filter()||log.level===filter()) && (!sourceFilter()||log.source===sourceFilter()||log.route?.app===sourceFilter()) &&
-    [log.message,log.level,log.source,log.time].join(" ").toLowerCase().includes(search().trim().toLowerCase())));
+  const visible=computed(()=>{
+    const term=search().trim().toLowerCase(), selectedLevel=filter(), selectedSource=sourceFilter();
+    return source().filter(log=>(!selectedLevel||log.level===selectedLevel) && (!selectedSource||log.source===selectedSource||log.route?.app===selectedSource) &&
+      (!term||[log.message,log.level,log.source,log.time].join(" ").toLowerCase().includes(term)));
+  });
   const level=signal<LogLevel|null>(null);
   async function readLevel() {
     try {
