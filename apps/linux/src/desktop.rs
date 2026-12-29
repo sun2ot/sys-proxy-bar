@@ -1,4 +1,4 @@
-use crate::desktop_ipc::{self, DesktopUi, Request};
+use crate::desktop_ipc::{self, DesktopUi, Request, Worker};
 #[path = "../../tray_icons.rs"]
 mod tray_icons;
 use crate::proxy::Proxy;
@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::{
     env,
     path::PathBuf,
-    process::Command,
+    process::{Command, Output, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
@@ -26,6 +26,8 @@ enum Action {
     Tun,
     Exit,
     Native(Request),
+    WorkFinished { route: bool, error: Option<String> },
+    RestoreFinished(Result<()>),
     ProxyObserved,
     ProxyError(anyhow::Error),
 }
@@ -148,6 +150,10 @@ fn open_home(ui: &mut DesktopUi, actions: &Sender<Action>) -> Result<()> {
 }
 
 fn toggle_system(engine: &mut Engine, proxy: &Proxy) -> Result<()> {
+    ensure!(
+        !engine.shutdown_signal().load(Ordering::Acquire),
+        "Relay 正在退出"
+    );
     if proxy.active()? {
         return proxy.restore();
     }
@@ -159,6 +165,10 @@ fn toggle_system(engine: &mut Engine, proxy: &Proxy) -> Result<()> {
 }
 
 fn toggle_tun(engine: &mut Engine) -> Result<()> {
+    ensure!(
+        !engine.shutdown_signal().load(Ordering::Acquire),
+        "Relay 正在退出"
+    );
     let enabled = !engine.tun_active();
     if enabled {
         engine.authorize_tun()?;
@@ -166,7 +176,30 @@ fn toggle_tun(engine: &mut Engine) -> Result<()> {
     engine.set_tun(enabled, None)
 }
 
-fn native(request: &Request, shared: &relay_core::Shared, proxy: &Proxy) -> Result<Value> {
+fn dialog(args: &[&str], cancelled: &AtomicBool) -> Result<Output> {
+    let mut child = Command::new("kdialog")
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = child.kill();
+            child.wait()?;
+            anyhow::bail!("Relay 正在退出");
+        }
+        if child.try_wait()?.is_some() {
+            return Ok(child.wait_with_output()?);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn native(
+    request: &Request,
+    shared: &relay_core::Shared,
+    proxy: &Proxy,
+    cancelled: &AtomicBool,
+) -> Result<Value> {
     match request.name.as_str() {
         "client.command" => {
             let command = request.data["command"].as_str().context("缺少命令")?;
@@ -179,10 +212,7 @@ fn native(request: &Request, shared: &relay_core::Shared, proxy: &Proxy) -> Resu
                     ensure!(!proxy.active()?, "请关闭系统代理后修改 PAC 和绕过域名");
                 }
             }
-            let result = shared
-                .lock()
-                .unwrap()
-                .native_command(command, request.data["params"].clone())?;
+            let result = Engine::execute_native(shared, command, request.data["params"].clone())?;
             if command == "stop" {
                 proxy.restore()?;
             }
@@ -198,15 +228,16 @@ fn native(request: &Request, shared: &relay_core::Shared, proxy: &Proxy) -> Resu
             Ok(json!({"proxy": proxy.observed_active(), "tun": engine.tun_active()}))
         }
         "profile.pick-file" => {
-            let selection = Command::new("kdialog")
-                .args([
+            let selection = dialog(
+                &[
                     "--title",
                     "选择 YAML 文件",
                     "--getopenfilename",
                     "",
                     "*.yaml *.yml|YAML",
-                ])
-                .output()?;
+                ],
+                cancelled,
+            )?;
             if selection.status.code() == Some(1) {
                 return Ok(Value::Null);
             }
@@ -215,15 +246,16 @@ fn native(request: &Request, shared: &relay_core::Shared, proxy: &Proxy) -> Resu
             desktop_ipc::read_profile(&PathBuf::from(path.trim_end_matches(['\r', '\n'])))
         }
         "logs.export" => {
-            let selection = Command::new("kdialog")
-                .args([
+            let selection = dialog(
+                &[
                     "--title",
                     "导出日志",
                     "--getsavefilename",
                     "relay-logs.txt",
                     "*.txt|文本文件",
-                ])
-                .output()?;
+                ],
+                cancelled,
+            )?;
             if selection.status.code() == Some(1) {
                 return Ok(json!(false));
             }
@@ -262,12 +294,17 @@ pub fn run() -> Result<()> {
     if let Err(error) = engine.start() {
         show_error(&format!("{error:#}"));
     }
+    let shutdown_signal = engine.shutdown_signal();
     let shared = Arc::new(Mutex::new(engine));
     let stopped = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, stopped.clone())?;
     }
     let (actions, receiver) = mpsc::channel();
+    let mut normal = Worker::new("relay-native", 8)?;
+    let mut deferred = Worker::new("relay-deferred", 4)?;
+    let mut dialogs = Worker::new("relay-file-dialog", 2)?;
+    let dialog_cancelled = dialogs.cancellation();
     let handle = Tray {
         actions: actions.clone(),
         state: State::default(),
@@ -301,6 +338,8 @@ pub fn run() -> Result<()> {
         }
     });
     let mut state = State::default();
+    let mut route_pending = false;
+    let mut restore_pending = false;
     let result = (|| -> Result<()> {
         // Start/reload cannot race the SIGUSR1 handler registration.
         if env::var_os("NOTIFY_SOCKET").is_some() {
@@ -326,48 +365,126 @@ pub fn run() -> Result<()> {
                 }
             }
             if let Some(action) = action {
-                let enabling_proxy = match &action {
-                    Action::System => true,
-                    Action::Native(request) => request.name == "desktop.toggle-proxy",
-                    _ => false,
-                } && !proxy.observed_active();
-                let enabling_tun = match &action {
-                    Action::Tun => true,
-                    Action::Native(request) => request.name == "desktop.toggle-tun",
-                    _ => false,
-                } && !shared.lock().unwrap().tun_active();
-                if enabling_proxy || enabling_tun {
-                    state.status = TrayStatus::Connecting;
-                    handle.update(|tray| tray.state = state);
-                }
-                if let Action::ProxyError(error) = action {
-                    return Err(error);
-                }
-                let applied = (|| -> Result<()> {
-                    match action {
-                        Action::Home => open_home(&mut ui, &actions),
-                        Action::System => toggle_system(&mut shared.lock().unwrap(), &proxy),
-                        Action::Tun => toggle_tun(&mut shared.lock().unwrap()),
-                        Action::Native(request) => {
-                            let result = native(&request, &shared, &proxy)
-                                .map_err(|error| format!("{error:#}"));
-                            let _ = request.reply.send(result);
-                            Ok(())
-                        }
-                        Action::Exit | Action::ProxyObserved => Ok(()),
-                        Action::ProxyError(error) => Err(error),
+                let route = matches!(&action, Action::System | Action::Tun)
+                    || matches!(&action,Action::Native(request) if matches!(request.name.as_str(), "desktop.toggle-proxy" | "desktop.toggle-tun"));
+                if route && route_pending {
+                    if let Action::Native(request) = action {
+                        let _ = request.reply.send(Err("正在切换系统代理或 TUN".into()));
                     }
-                })();
-                if let Err(error) = applied {
-                    show_error(&format!("{error:#}"));
+                    continue;
                 }
+                let enabling = match &action {
+                    Action::System => !proxy.observed_active(),
+                    Action::Tun => !state.tun,
+                    Action::Native(request) if request.name == "desktop.toggle-proxy" => {
+                        !proxy.observed_active()
+                    }
+                    Action::Native(request) if request.name == "desktop.toggle-tun" => !state.tun,
+                    _ => false,
+                };
+                let mut submitted = false;
+                match action {
+                    Action::Home => {
+                        if let Err(error) = open_home(&mut ui, &actions) {
+                            show_error(&format!("{error:#}"));
+                        }
+                    }
+                    Action::System | Action::Tun => {
+                        let shared = shared.clone();
+                        let proxy = proxy.clone();
+                        let actions = actions.clone();
+                        let system = matches!(action, Action::System);
+                        let task = normal.submit(move || {
+                            let result = if system {
+                                toggle_system(&mut shared.lock().unwrap(), &proxy)
+                            } else {
+                                toggle_tun(&mut shared.lock().unwrap())
+                            };
+                            let _ = actions.send(Action::WorkFinished {
+                                route: true,
+                                error: result.err().map(|e| format!("{e:#}")),
+                            });
+                        });
+                        submitted = task.is_ok();
+                        if let Err(error) = task {
+                            show_error(&format!("{error:#}"));
+                        }
+                    }
+                    Action::Native(request) => {
+                        let worker =
+                            if matches!(request.name.as_str(), "profile.pick-file" | "logs.export")
+                            {
+                                &dialogs
+                            } else if request.name == "client.command"
+                                && request.data["command"].as_str().is_some_and(|command| {
+                                    Engine::is_deferred_native(command, &request.data["params"])
+                                })
+                            {
+                                &deferred
+                            } else {
+                                &normal
+                            };
+                        let shared = shared.clone();
+                        let proxy = proxy.clone();
+                        let cancelled = dialog_cancelled.clone();
+                        let actions = actions.clone();
+                        submitted = worker.submit_request(
+                            request,
+                            move |request| native(request, &shared, &proxy, &cancelled),
+                            move || {
+                                let _ = actions.send(Action::WorkFinished { route, error: None });
+                            },
+                        );
+                    }
+                    Action::WorkFinished { route, error } => {
+                        if route {
+                            route_pending = false;
+                        }
+                        if let Some(error) = error {
+                            show_error(&error);
+                        }
+                    }
+                    Action::RestoreFinished(result) => {
+                        restore_pending = false;
+                        result?;
+                    }
+                    Action::ProxyError(error) => return Err(error),
+                    Action::Exit | Action::ProxyObserved => (),
+                }
+                if route && submitted {
+                    route_pending = true;
+                    if enabling {
+                        state.status = TrayStatus::Connecting;
+                        handle.update(|tray| tray.state = state);
+                    }
+                }
+            }
+            if route_pending {
+                continue;
             }
             let mut engine = match shared.try_lock() {
                 Ok(engine) => engine,
                 Err(_) => continue,
             };
-            if !engine.running() {
-                proxy.restore()?;
+            // Core death may leave an owned system proxy behind. Restore it
+            // on the serialized worker instead of running settings tools on
+            // the tray loop, and recheck liveness before mutating the OS.
+            if !engine.running() && proxy.has_snapshot() && !restore_pending {
+                let shared = shared.clone();
+                let proxy = proxy.clone();
+                let actions = actions.clone();
+                restore_pending = normal
+                    .submit(move || {
+                        let mut engine = shared.lock().unwrap();
+                        let result = if engine.running() {
+                            Ok(())
+                        } else {
+                            proxy.restore()
+                        };
+                        drop(engine);
+                        let _ = actions.send(Action::RestoreFinished(result));
+                    })
+                    .is_ok();
             }
             let system = proxy.observed_active();
             let tun = engine.tun_active();
@@ -384,16 +501,26 @@ pub fn run() -> Result<()> {
         }
         Ok(())
     })();
+    shutdown_signal.store(true, Ordering::Release);
+    normal.close();
+    deferred.close();
+    dialogs.close();
+    let ui_shutdown = ui.shutdown();
+    shared.lock().unwrap().close_deferred();
+    deferred.detach();
+    let work_shutdown = normal.join();
+    let dialog_shutdown = dialogs.join();
     drop(stop_observer);
     let observation = observer
         .join()
         .map_err(|_| anyhow::anyhow!("系统代理状态监控异常退出"));
-    let ui_shutdown = ui.shutdown();
     let restore = proxy.restore();
     shared.lock().unwrap().stop();
     handle.shutdown().wait();
     restore?;
     ui_shutdown?;
     observation?;
+    work_shutdown?;
+    dialog_shutdown?;
     result
 }

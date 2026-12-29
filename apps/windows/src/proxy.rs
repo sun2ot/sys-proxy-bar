@@ -110,6 +110,7 @@ impl Settings {
         Ok(())
     }
 }
+#[derive(Clone)]
 pub struct Proxy(PathBuf);
 
 impl Proxy {

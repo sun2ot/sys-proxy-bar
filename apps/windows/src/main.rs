@@ -6,19 +6,20 @@ mod proxy;
 mod tray_icons;
 
 use anyhow::{ensure, Context, Result};
-use desktop_ipc::{DesktopUi, Request};
+use desktop_ipc::{DesktopUi, Request, Worker};
 use proxy::Proxy;
 use relay_core::{Engine, Shared};
 use serde_json::{json, Value};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     env,
     mem::{size_of, zeroed},
     os::windows::io::{FromRawHandle, OwnedHandle},
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{
-        mpsc::{self, Receiver, Sender},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, SyncSender},
         Arc, Mutex,
     },
 };
@@ -32,6 +33,7 @@ use windows_sys::Win32::{
 const CALLBACK: u32 = WM_APP + 1;
 const NATIVE_REQUEST: u32 = WM_APP + 2;
 const OPEN_HOME: u32 = WM_APP + 3;
+const WORK_FINISHED: u32 = WM_APP + 4;
 
 const HOME: usize = 1;
 const SYSTEM: usize = 3;
@@ -112,6 +114,88 @@ impl Drop for TrayImage {
     }
 }
 
+struct WorkFinished {
+    route: bool,
+    error: Option<String>,
+}
+
+fn notify_work(sender: &Sender<WorkFinished>, hwnd: usize, result: WorkFinished) {
+    if sender.send(result).is_ok() {
+        unsafe {
+            PostMessageW(hwnd as HWND, WORK_FINISHED, 0, 0);
+        }
+    }
+}
+
+fn toggle_route(shared: &Shared, proxy: &Proxy, id: usize, hwnd: usize) -> Result<()> {
+    let mut engine = shared.lock().unwrap();
+    ensure!(
+        !engine.shutdown_signal().load(Ordering::Acquire),
+        "Relay 正在退出"
+    );
+    match id {
+        SYSTEM if proxy.active()? => proxy.restore()?,
+        SYSTEM => {
+            if !engine.running() {
+                engine.start()?;
+            }
+            let (settings, pac) = engine.proxy_network()?;
+            proxy.enable_with_network(engine.port, &settings, pac.as_deref())?;
+        }
+        TUN if unsafe { IsUserAnAdmin() } == 0 => {
+            let mut args = format!("--elevated-tun {}", std::process::id());
+            if proxy.active()? {
+                args.push_str(" --proxy");
+            }
+            shell("runas", &env::current_exe()?.to_string_lossy(), &args)?;
+            // Quit on the actual window thread after the elevated replacement
+            // has been requested. PostQuitMessage would target this worker.
+            unsafe {
+                PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+        TUN => {
+            let enable = !engine.tun_active();
+            engine.set_tun(enable, None)?;
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+fn native_worker(shared: &Shared, proxy: &Proxy, hwnd: usize, request: &Request) -> Result<Value> {
+    match request.name.as_str() {
+        "client.command" => {
+            let command = request.data["command"].as_str().context("缺少命令")?;
+            if command == "network-save"
+                && ["pacMode", "pacScript", "bypassDomain"]
+                    .iter()
+                    .any(|key| request.data["params"].get(key).is_some())
+            {
+                // Retargeting the OS proxy is guarded by the same Engine lock.
+                let _engine = shared.lock().unwrap();
+                ensure!(!proxy.active()?, "请关闭系统代理后修改 PAC 和绕过域名");
+            }
+            let result = Engine::execute_native(shared, command, request.data["params"].clone())?;
+            if command == "stop" {
+                let _engine = shared.lock().unwrap();
+                proxy.restore()?;
+            }
+            Ok(result)
+        }
+        "desktop.state" | "desktop.toggle-proxy" | "desktop.toggle-tun" => {
+            match request.name.as_str() {
+                "desktop.toggle-proxy" => toggle_route(shared, proxy, SYSTEM, hwnd)?,
+                "desktop.toggle-tun" => toggle_route(shared, proxy, TUN, hwnd)?,
+                _ => (),
+            }
+            let mut engine = shared.lock().unwrap();
+            Ok(json!({"proxy": proxy.active()?, "tun": engine.tun_active()}))
+        }
+        _ => anyhow::bail!("未知客户端操作"),
+    }
+}
+
 struct Tray {
     engine: Shared,
     proxy: Proxy,
@@ -120,10 +204,21 @@ struct Tray {
     explorer: u32,
     native_ui: RefCell<DesktopUi>,
     native_requests: Receiver<Request>,
-    native_sender: Sender<Request>,
+    native_sender: SyncSender<Request>,
+    normal: RefCell<Worker>,
+    deferred: RefCell<Worker>,
+    disk: RefCell<Worker>,
+    finished: Receiver<WorkFinished>,
+    finished_sender: Sender<WorkFinished>,
+    route_pending: Cell<bool>,
+    shutting_down: Cell<bool>,
+    shutdown_signal: Arc<AtomicBool>,
 }
 impl Tray {
     fn update_icon(&self, operation: u32) -> Result<()> {
+        if self.route_pending.get() {
+            return Ok(());
+        }
         let Ok(mut engine) = self.engine.try_lock() else {
             return Ok(());
         };
@@ -197,47 +292,25 @@ impl Tray {
     }
 
     fn open_home(&self, hwnd: HWND) -> Result<()> {
+        if self.shutting_down.get() {
+            return Ok(());
+        }
         let sender = self.native_sender.clone();
         let hwnd = hwnd as usize;
-        self.native_ui.borrow_mut().open(move |request| {
-            sender.send(request).is_ok()
-                && unsafe { PostMessageW(hwnd as HWND, NATIVE_REQUEST, 0, 0) } != 0
-        })
+        self.native_ui
+            .borrow_mut()
+            .open(move |request| match sender.try_send(request) {
+                Ok(()) => (unsafe { PostMessageW(hwnd as HWND, NATIVE_REQUEST, 0, 0) }) != 0,
+                Err(mpsc::TrySendError::Full(request)) => {
+                    let _ = request.reply.send(Err("操作队列已满，请稍后重试".into()));
+                    true
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => false,
+            })
     }
 
-    fn native(&self, hwnd: HWND, request: &Request) -> Result<Value> {
-        match request.name.as_str() {
-            "client.command" => {
-                let command = request.data["command"].as_str().context("缺少命令")?;
-                if command == "network-save" && self.proxy.active()? {
-                    let params = &request.data["params"];
-                    ensure!(
-                        params.get("pacMode").is_none()
-                            && params.get("pacScript").is_none()
-                            && params.get("bypassDomain").is_none(),
-                        "请关闭系统代理后修改 PAC 和绕过域名"
-                    );
-                }
-                let result = self
-                    .engine
-                    .lock()
-                    .unwrap()
-                    .native_command(command, request.data["params"].clone())?;
-                if command == "stop" {
-                    self.update_icon(NIM_MODIFY)?;
-                }
-                Ok(result)
-            }
-            "desktop.state" | "desktop.toggle-proxy" | "desktop.toggle-tun" => {
-                match request.name.as_str() {
-                    "desktop.toggle-proxy" => self.action(SYSTEM, hwnd)?,
-                    "desktop.toggle-tun" => self.action(TUN, hwnd)?,
-                    _ => (),
-                }
-                Ok(
-                    json!({"proxy": self.proxy.active()?, "tun": self.engine.lock().unwrap().tun_active()}),
-                )
-            }
+    fn pick_file(&self, hwnd: HWND, name: &str) -> Result<Option<PathBuf>> {
+        match name {
             "profile.pick-file" => {
                 let mut filename = vec![0u16; 32768];
                 let filter = wide("YAML\0*.yaml;*.yml\0所有文件\0*.*\0");
@@ -251,16 +324,16 @@ impl Tray {
                     OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
                 if unsafe { GetOpenFileNameW(&mut options) } == 0 {
                     ensure!(unsafe { CommDlgExtendedError() } == 0, "无法打开文件选择器");
-                    return Ok(Value::Null);
+                    return Ok(None);
                 }
                 use std::os::windows::ffi::OsStringExt;
                 let length = filename
                     .iter()
                     .position(|&unit| unit == 0)
                     .unwrap_or(filename.len());
-                desktop_ipc::read_profile(&PathBuf::from(std::ffi::OsString::from_wide(
+                Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
                     &filename[..length],
-                )))
+                ))))
             }
             "logs.export" => {
                 let mut filename = vec![0u16; 32768];
@@ -279,27 +352,133 @@ impl Tray {
                     OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
                 if unsafe { GetSaveFileNameW(&mut options) } == 0 {
                     ensure!(unsafe { CommDlgExtendedError() } == 0, "无法打开文件选择器");
-                    return Ok(json!(false));
+                    return Ok(None);
                 }
                 use std::os::windows::ffi::OsStringExt;
                 let length = filename
                     .iter()
                     .position(|&unit| unit == 0)
                     .unwrap_or(filename.len());
-                desktop_ipc::export_logs(
-                    &PathBuf::from(std::ffi::OsString::from_wide(&filename[..length])),
-                    &request.data,
-                )
+                Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
+                    &filename[..length],
+                ))))
             }
             _ => anyhow::bail!("未知客户端操作"),
         }
     }
 
+    fn state(&self) -> TrayState {
+        self.image
+            .borrow()
+            .as_ref()
+            .map(|image| image.state)
+            .unwrap_or(TrayState {
+                system: false,
+                tun: false,
+                status: TrayStatus::Disconnected,
+            })
+    }
+
+    fn submitted_route(&self, id: usize) {
+        self.route_pending.set(true);
+        let state = self.state();
+        if (id == SYSTEM && !state.system) || (id == TUN && !state.tun) {
+            self.show_connecting(state.system, state.tun);
+        }
+    }
+
+    fn native(&self, hwnd: HWND, request: Request) {
+        if self.shutting_down.get() {
+            let _ = request.reply.send(Err("Relay 正在退出".into()));
+            return;
+        }
+        if matches!(request.name.as_str(), "profile.pick-file" | "logs.export") {
+            // Win32 owns the modal dialog; selected file I/O runs outside the
+            // message thread so even a slow filesystem cannot block the tray.
+            match self.pick_file(hwnd, &request.name) {
+                Ok(Some(path)) => {
+                    self.disk.borrow().submit_request(
+                        request,
+                        move |request| {
+                            if request.name == "profile.pick-file" {
+                                return desktop_ipc::read_profile(&path);
+                            }
+                            desktop_ipc::export_logs(&path, &request.data)
+                        },
+                        || {},
+                    );
+                }
+                Ok(None) => {
+                    let result = if request.name == "profile.pick-file" {
+                        Value::Null
+                    } else {
+                        json!(false)
+                    };
+                    let _ = request.reply.send(Ok(result));
+                }
+                Err(error) => {
+                    let _ = request.reply.send(Err(format!("{error:#}")));
+                }
+            }
+            return;
+        }
+        let route = match request.name.as_str() {
+            "desktop.toggle-proxy" => SYSTEM,
+            "desktop.toggle-tun" => TUN,
+            _ => 0,
+        };
+        if route != 0 && self.route_pending.get() {
+            let _ = request.reply.send(Err("正在切换系统代理或 TUN".into()));
+            return;
+        }
+        let deferred = request.name == "client.command"
+            && request.data["command"].as_str().is_some_and(|command| {
+                Engine::is_deferred_native(command, &request.data["params"])
+            });
+        let worker = if deferred {
+            self.deferred.borrow()
+        } else {
+            self.normal.borrow()
+        };
+        let shared = self.engine.clone();
+        let proxy = self.proxy.clone();
+        let finished = self.finished_sender.clone();
+        let hwnd = hwnd as usize;
+        let submitted = worker.submit_request(
+            request,
+            move |request| native_worker(&shared, &proxy, hwnd, request),
+            move || {
+                notify_work(
+                    &finished,
+                    hwnd,
+                    WorkFinished {
+                        route: route != 0,
+                        error: None,
+                    },
+                );
+            },
+        );
+        if route != 0 && submitted {
+            self.submitted_route(route);
+        }
+    }
+
     fn shutdown(&self) -> Result<()> {
+        if self.shutting_down.replace(true) {
+            return Ok(());
+        }
+        self.shutdown_signal.store(true, Ordering::Release);
+        self.normal.borrow_mut().close();
+        self.deferred.borrow_mut().close();
+        self.disk.borrow_mut().close();
         let ui = self.native_ui.borrow_mut().shutdown();
+        self.engine.lock().unwrap().close_deferred();
+        self.deferred.borrow_mut().detach();
+        let normal = self.normal.borrow_mut().join();
+        let disk = self.disk.borrow_mut().join();
         let restore = self.proxy.restore();
         self.engine.lock().unwrap().stop();
-        restore.and(ui)
+        restore.and(ui).and(normal).and(disk)
     }
 
     fn action(&self, id: usize, hwnd: HWND) -> Result<()> {
@@ -312,47 +491,31 @@ impl Tray {
         if id == HOME {
             return self.open_home(hwnd);
         }
-        let mut engine = self.engine.lock().unwrap();
-        match id {
-            SYSTEM if self.proxy.active()? => self.proxy.restore()?,
-            SYSTEM => {
-                self.show_connecting(false, engine.tun_active());
-                if !engine.running() {
-                    engine.start()?;
-                }
-                let (settings, pac) = engine.proxy_network()?;
-                self.proxy
-                    .enable_with_network(engine.port, &settings, pac.as_deref())?;
-            }
-            TUN if unsafe { IsUserAnAdmin() } == 0 => {
-                let mut args = format!("--elevated-tun {}", std::process::id());
-                if self.proxy.active()? {
-                    args.push_str(" --proxy");
-                }
-                shell("runas", &env::current_exe()?.to_string_lossy(), &args)?;
-                unsafe {
-                    PostQuitMessage(0);
-                }
-                return Ok(());
-            }
-            TUN => {
-                let enable = !engine.tun_active();
-                if enable {
-                    self.show_connecting(self.proxy.active()?, false);
-                }
-                engine.set_tun(enable, None)?;
-            }
-            _ => (),
+        if self.shutting_down.get() || self.route_pending.get() {
+            return Ok(());
         }
-        drop(engine);
-        if id == SYSTEM || id == TUN {
-            self.update_icon(NIM_MODIFY)?;
-        }
+        let shared = self.engine.clone();
+        let proxy = self.proxy.clone();
+        let finished = self.finished_sender.clone();
+        let hwnd = hwnd as usize;
+        self.normal.borrow().submit(move || {
+            let result = toggle_route(&shared, &proxy, id, hwnd);
+            notify_work(
+                &finished,
+                hwnd,
+                WorkFinished {
+                    route: true,
+                    error: result.err().map(|error| format!("{error:#}")),
+                },
+            );
+        })?;
+        self.submitted_route(id);
         Ok(())
     }
     fn menu(&self, hwnd: HWND) -> Result<()> {
-        let tun = self.engine.lock().unwrap().tun_active();
-        let active = self.proxy.active()?;
+        let state = self.state();
+        let tun = state.tun;
+        let active = state.system;
         unsafe {
             let menu = CreatePopupMenu();
             for (id, label, checked) in [
@@ -411,12 +574,20 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         (NATIVE_REQUEST, _) => {
             while let Ok(request) = (*ptr).native_requests.try_recv() {
-                let result = (*ptr)
-                    .native(hwnd, &request)
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.reply.send(result);
+                (*ptr).native(hwnd, request);
             }
             Ok(())
+        }
+        (WORK_FINISHED, _) => {
+            while let Ok(done) = (*ptr).finished.try_recv() {
+                if done.route {
+                    (*ptr).route_pending.set(false);
+                }
+                if let Some(message) = done.error {
+                    error(&message);
+                }
+            }
+            (*ptr).update_icon(NIM_MODIFY)
         }
         (OPEN_HOME, _) => (*ptr).open_home(hwnd),
         (WM_TIMER, _) => {
@@ -489,6 +660,7 @@ fn run() -> Result<()> {
             proxy.enable_with_network(engine.port, &settings, pac.as_deref())?;
         }
     }
+    let shutdown_signal = engine.shutdown_signal();
     let shared = Arc::new(Mutex::new(engine));
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -519,7 +691,8 @@ fn run() -> Result<()> {
         icon.uID = 1;
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         icon.uCallbackMessage = CALLBACK;
-        let (native_sender, native_requests) = mpsc::channel();
+        let (native_sender, native_requests) = mpsc::sync_channel(32);
+        let (finished_sender, finished) = mpsc::channel();
         let mut tray = Box::new(Tray {
             engine: shared,
             proxy,
@@ -529,6 +702,14 @@ fn run() -> Result<()> {
             native_ui: RefCell::new(native_ui),
             native_requests,
             native_sender,
+            normal: RefCell::new(Worker::new("relay-native", 8)?),
+            deferred: RefCell::new(Worker::new("relay-deferred", 4)?),
+            disk: RefCell::new(Worker::new("relay-file-io", 2)?),
+            finished,
+            finished_sender,
+            route_pending: Cell::new(false),
+            shutting_down: Cell::new(false),
+            shutdown_signal,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *tray as *mut Tray) as isize);
         // Explorer can be unavailable during login. The timer retries NIM_ADD

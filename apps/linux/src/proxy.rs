@@ -215,6 +215,10 @@ impl Proxy {
 
     // UI polling reads only the last observed OS state. The independent watcher
     // and proxy mutations refresh it from KDE/GSettings, under the same lock.
+    pub fn has_snapshot(&self) -> bool {
+        self.0.path.exists()
+    }
+
     pub fn observed_active(&self) -> bool {
         self.0.active.load(Ordering::Acquire)
     }
