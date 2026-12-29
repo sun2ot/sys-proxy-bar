@@ -179,7 +179,11 @@ fn groups(proxies: &Value, providers: &Value, mode: &Value, yaml: &str) -> Resul
     let config: Option<serde_yaml::Value> = provider_nodes
         .iter()
         .any(|(name, nodes)| nodes.len() > 1 || all.contains_key(*name))
-        .then(|| serde_yaml::from_str(yaml).ok())
+        .then(|| {
+            crate::config::parse_mapping(yaml)
+                .ok()
+                .map(serde_yaml::Value::Mapping)
+        })
         .flatten();
     let mut result = Vec::new();
     for (name, group) in ordered_groups(all, &providers["providers"]["default"], mode) {
@@ -654,7 +658,10 @@ impl Engine {
                 .as_object()
                 .context("无法读取代理提供者")?;
             let index = provider_index(provider_map);
-            let config: Option<serde_yaml::Value> = serde_yaml::from_str(self.active_yaml()).ok();
+            let config: Option<serde_yaml::Value> =
+                crate::config::parse_mapping(self.active_yaml())
+                    .ok()
+                    .map(serde_yaml::Value::Mapping);
             let (provider, _) = provider_node(
                 all,
                 provider_map,
