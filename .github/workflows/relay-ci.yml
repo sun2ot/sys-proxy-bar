@@ -64,10 +64,16 @@ jobs:
           echo "2458511b198e31e2c561a5ca4ac34bc84d0f4bcf3359eff6980d3c23385087b5  $RUNNER_TEMP/nsh.tar.gz" | sha256sum -c -
           tar xf "$RUNNER_TEMP/nsh.tar.gz" -C "$RUNNER_TEMP/nsh" --strip-components=1
           echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/relay-tsc"
+          curl -fsSL --retry 3 'https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz' -o "$RUNNER_TEMP/relay-tsc.tgz"
+          echo "7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3  $RUNNER_TEMP/relay-tsc.tgz" | sha256sum -c -
+          tar xf "$RUNNER_TEMP/relay-tsc.tgz" -C "$RUNNER_TEMP/relay-tsc"
+          chmod +x "$RUNNER_TEMP/relay-tsc/package/lib/tsc"
+          echo "NSH_TSC=$RUNNER_TEMP/relay-tsc/package/lib/tsc" >> "$GITHUB_ENV"
       - name: NSH types and behavior
         run: |
           nsh --version
-          nsh check ui
+          nsh check ui --tsc "$NSH_TSC"
           nsh test ui/*.test.tsx --release
       - name: Build the common release UI once
         id: bundle
@@ -149,8 +155,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Core tests failed' }
           cargo test --locked --release -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc --test runtime native_commands_use_real_mihomo -- --ignored --test-threads=1
           if ($LASTEXITCODE) { throw 'Real Mihomo controller tests failed' }
-          cargo test --locked --release -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc --test snapshot_scope -- --include-ignored --test-threads=1
-          if ($LASTEXITCODE) { throw 'Real Mihomo snapshot scope tests failed' }
+          cargo test --locked --release -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc --test snapshot_scope --test async_native -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE) { throw 'Real Mihomo snapshot/async tests failed' }
           cargo test --locked --release -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'Launcher tests failed' }
           cargo test --locked --release -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc wininet_request_and_restore -- --ignored
@@ -274,10 +280,11 @@ jobs:
           args=(--locked --release --no-default-features --target x86_64-unknown-linux-gnu --target-dir build/linux-target)
           cargo test "${args[@]}" -p relay-core --features linux --lib
           cargo test "${args[@]}" -p relay-core --features linux --test runtime native_commands_use_real_mihomo -- --ignored --test-threads=1
-          cargo test "${args[@]}" -p relay-core --features linux --test snapshot_scope -- --include-ignored --test-threads=1
+          cargo test "${args[@]}" -p relay-core --features linux --test snapshot_scope --test async_native -- --include-ignored --test-threads=1
           mkdir -p build/testing
           cp build/components/linux/mihomo build/testing/mihomo
           cargo test "${args[@]}" -p relay-core --features linux --test preview --test rules --test dns --test network -- --ignored --test-threads=1
+          cargo test "${args[@]}" -p relay-core --features linux,legacy-web --test runtime --no-run
           python3 apps/linux/tests/test_relay_helper.py
           cargo test "${args[@]}" -p relay-linux --features linux
           test_binary=$(cargo test "${args[@]}" -p relay-linux --features linux --no-run --message-format=json | python3 -c 'import json, sys; print(next(x["executable"] for x in list(map(json.loads, sys.stdin)) if x.get("reason") == "compiler-artifact" and x.get("executable") and x["target"]["name"] == "relay-linux" and x["profile"]["test"]))')
