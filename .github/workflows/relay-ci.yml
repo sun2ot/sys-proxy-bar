@@ -260,6 +260,8 @@ jobs:
           test -x "$RUNNER_TEMP/relay-control/postrm"
           (cd "$RUNNER_TEMP/relay-extracted" && md5sum -c ../relay-control/md5sums > "$RUNNER_TEMP/md5sums.log")
           d="$RUNNER_TEMP/relay-extracted/usr/lib/relay"
+          test ! -e "$RUNNER_TEMP/relay-extracted/usr/share/relay/ui"
+          test ! -e "$RUNNER_TEMP/relay-extracted/usr/share/doc/relay/zashboard-LICENSE.txt"
           for n in relay-linux relay-native-ui mihomo; do
             file "$d/$n"
             readelf -h "$d/$n" | grep 'Advanced Micro Devices X86-64'

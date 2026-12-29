@@ -1,4 +1,4 @@
-param([ValidateSet('windows','android','linux')][string]$Platform = 'windows')
+param([ValidateSet('windows','android','linux')][string]$Platform = 'windows', [switch]$LegacyWeb)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $cache = Join-Path $root 'build/downloads'
@@ -75,8 +75,6 @@ foreach ($asset in $geoAssets) {
     $source = Get-Asset 'MetaCubeX/meta-rules-dat' $geoRevision $asset.Name $asset.Digest "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$geoRevision/$($asset.Name)"
     Copy-Item $source "$geo/$($asset.Packaged)" -Force
 }
-$dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
-$archives = @($dashboard)
 if ($Platform -eq 'linux') {
     $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" 'fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69'
     $inputStream = [IO.File]::OpenRead($core)
@@ -87,27 +85,29 @@ if ($Platform -eq 'linux') {
 }
 if ($Platform -eq 'windows') {
     $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'db4f54de11ebc2e8dcfeb1fe5bee722a4cdcafe66c5f79fc652a55ad98911609'
-    $archives += $core
-}
-Copy-Item "$root/notices/zashboard-LICENSE.txt" -Destination $out -Force
-foreach ($archive in $archives) {
-    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    $zip = [IO.Compression.ZipFile]::OpenRead($core)
     try {
-        if ($archive -eq $core) {
-            $entry = $zip.Entries | Where-Object FullName -like '*.exe' | Select-Object -First 1
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,"$out/mihomo.exe",$true)
-            continue
-        }
-        $index = $zip.Entries | Where-Object { $_.Name -eq 'index.html' } | Sort-Object { $_.FullName.Length } | Select-Object -First 1
-        if (!$index) { throw 'Missing dashboard index.html' }
-        $prefix = $index.FullName.Substring(0,$index.FullName.Length - 10)
-        $base = [IO.Path]::GetFullPath("$out/ui") + [IO.Path]::DirectorySeparatorChar
-        foreach ($entry in $zip.Entries) {
-            if (!$entry.Name -or !$entry.FullName.StartsWith($prefix)) { continue }
-            $dest = [IO.Path]::GetFullPath((Join-Path $base $entry.FullName.Substring($prefix.Length)))
-            if (!$dest.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid dashboard path' }
-            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$true)
-        }
+        $entry = $zip.Entries | Where-Object FullName -like '*.exe' | Select-Object -First 1
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,"$out/mihomo.exe",$true)
     } finally { $zip.Dispose() }
 }
+# Native builds must not retain legacy web files from a previous local build.
+Remove-Item -LiteralPath "$out/ui","$out/zashboard-LICENSE.txt" -Recurse -Force -ErrorAction SilentlyContinue
+if (!$LegacyWeb) { return }
+
+$dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
+Copy-Item "$root/notices/zashboard-LICENSE.txt" -Destination $out -Force
+$zip = [IO.Compression.ZipFile]::OpenRead($dashboard)
+try {
+    $index = $zip.Entries | Where-Object { $_.Name -eq 'index.html' } | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+    if (!$index) { throw 'Missing dashboard index.html' }
+    $prefix = $index.FullName.Substring(0,$index.FullName.Length - 10)
+    $base = [IO.Path]::GetFullPath("$out/ui") + [IO.Path]::DirectorySeparatorChar
+    foreach ($entry in $zip.Entries) {
+        if (!$entry.Name -or !$entry.FullName.StartsWith($prefix)) { continue }
+        $dest = [IO.Path]::GetFullPath((Join-Path $base $entry.FullName.Substring($prefix.Length)))
+        if (!$dest.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid dashboard path' }
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$true)
+    }
+} finally { $zip.Dispose() }
