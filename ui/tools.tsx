@@ -1,15 +1,16 @@
-import { appInfo, Canvas, Image, platform, Scroll, Text, View } from "nsh";
+import { appInfo, Canvas, effect, Image, platform, Scroll, signal, Text, View } from "nsh";
 import { palette, preferences } from "./theme";
 import { AppearancePage } from "./appearance";
 import { NetworkPage, openNetwork } from "./network";
-import { Button, Link } from "nsh/base";
+import { Button, Link, Switch } from "nsh/base";
 import relayIcon from "./assets/relay-app.svg";
 import { DnsPage, openDns } from "./dns";
+import { GeoPage, openGeo } from "./geo";
 import { openRules } from "./rules";
 import { pagePadding } from "./chrome";
 import type { JSX } from "nsh/jsx-runtime";
 
-export type ToolPage = "tools" | "network" | "dns" | "theme" | "about";
+export type ToolPage = "tools" | "network" | "dns" | "geo" | "theme" | "about";
 type Destination = ToolPage | "connections" | "logs" | "rules";
 type Animation = "fade" | "slide";
 export type ToolProps = {
@@ -40,6 +41,10 @@ const row="flex-row items-center min-h-[58px] px-4 gap-3";
 const section="rounded-[26px] corner-squircle overflow-hidden "+surface;
 const content="px-3 pb-6 gap-4";
 const isAndroid=platform.os==="android";
+const isDesktop=platform.os==="linux"||platform.os==="windows";
+const isLinux=platform.os==="linux";
+const startupEnabled=signal<boolean|undefined>(undefined);
+const startupLoaded=signal(false);
 
 function Icon(props:{name:string}) {
   return <Canvas style={{width:23,height:23}} draw={(cx,size)=>{
@@ -50,6 +55,7 @@ function Icon(props:{name:string}) {
     switch(props.name){
       case "network":circle(12,12,9);path([[3,12],[21,12]]);cx.beginPath();cx.ellipse(12,12,4,9,0,0,Math.PI*2);cx.stroke();break;
       case "dns":for(const y of [3,12]){cx.beginPath();cx.roundRect(3,y,18,8,2);cx.stroke();circle(7,y+4,1);}break;
+      case "geo":circle(12,12,9);path([[3,12],[21,12]]);cx.beginPath();cx.ellipse(12,12,4,9,0,0,Math.PI*2);cx.stroke();break;
       case "access":for(const x of [4,14])for(const y of [4,14]){cx.beginPath();cx.roundRect(x,y,6,6,1);cx.stroke();}break;
       case "theme":circle(12,12,8);path([[12,4],[12,20]]);cx.beginPath();cx.arc(12,12,7,-Math.PI/2,Math.PI/2);cx.closePath();cx.fill();break;
       case "connections":circle(12,4,2);circle(4,19,2);circle(20,19,2);path([[11,6],[5,17]]);path([[13,6],[19,17]]);path([[6,19],[18,19]]);break;
@@ -71,17 +77,34 @@ function Entry(props:{label:string;icon?:string;value?:string;action:()=>void;di
   </Button>;
 }
 function Info(props:{label:string;value:string}) {return <View class={row}><Text class={"flex-1 text-base "+ink}>{props.label}</Text><Text class={"text-sm "+subtle}>{props.value}</Text></View>;}
+type StartupState={enabled:boolean};
+async function readStartup(props:ToolProps) {
+  const value=await props.run(()=>props.command<StartupState>("startup-read"));
+  if(value&&typeof value.enabled==="boolean")startupEnabled.set(value.enabled);
+}
+async function saveStartup(props:ToolProps,enabled:boolean) {
+  const value=await props.run(()=>props.command<StartupState>("startup-save",{enabled}),"已更新开机自启动设置");
+  if(value&&typeof value.enabled==="boolean")startupEnabled.set(value.enabled);
+}
+function StartupEntry(props:ToolProps) {
+  effect(()=>{if(startupLoaded())return;startupLoaded.set(true);void readStartup(props);});
+  return <View class={row+" min-h-[68px] py-2.5"}>
+    <View class="flex-1 min-w-0 gap-1"><Text class={"text-base "+ink}>开机自启动</Text><Text class={"text-sm "+subtle}>登录桌面时自动启动 Relay</Text></View>
+    <Switch accessibilityLabel="开机自启动" checked={startupEnabled()===true} disabled={props.busy()||startupEnabled()===undefined} onChange={({checked})=>void saveStartup(props,checked)} trackClass="w-12 h-7 rounded-full bg-muted checked:bg-primary p-1" thumbClass="w-5 h-5 rounded-full bg-card checked:bg-primary-foreground checked:translate-x-5 transition-transform duration-200"/>
+  </View>;
+}
 export function ToolsPage(props:ToolProps) {
   return <Scroll class="flex-1 min-h-0" contentClass={content} contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
     <Section><Entry icon="connections" label="请求" action={()=>props.go("connections")}/><Entry icon="rules" label="规则" action={()=>void openRules(props)}/><Entry icon="logs" label="日志" action={()=>props.go("logs")}/></Section>
-    <Section title="核心"><Entry icon="network" label="网络" action={()=>void openNetwork(props)}/><Entry icon="dns" label="DNS" action={()=>void openDns(props)}/>{isAndroid?<Entry icon="access" label="访问控制" action={props.appRouting}/>:null}</Section>
-    <Section title="设置"><Entry icon="theme" label="主题" action={()=>props.go("theme")}/></Section>
+    <Section title="核心"><Entry icon="network" label="网络" action={()=>void openNetwork(props)}/><Entry icon="dns" label="DNS" action={()=>void openDns(props)}/>{isDesktop?<Entry icon="geo" label="Geo 资源" action={()=>void openGeo(props)}/>:null}{isAndroid?<Entry icon="access" label="访问控制" action={props.appRouting}/>:null}</Section>
+    <Section title="设置"><Entry icon="theme" label="主题" action={()=>props.go("theme")}/>{isLinux?<StartupEntry {...props}/>:null}</Section>
     <Section title="其他"><Entry icon="about" label="关于" action={()=>props.go("about")}/></Section>
   </Scroll>;
 }
 export function ToolSettingsPage(props:ToolProps&{value:Exclude<ToolPage,"tools">}) {
   if(props.value==="network")return <NetworkPage {...props}/>;
   if(props.value==="dns")return <DnsPage {...props}/>;
+  if(props.value==="geo")return <GeoPage {...props}/>;
   if(props.value==="theme")return <AppearancePage animation={props.animation} setAnimation={props.setAnimation} desktop={platform.desktop}/>;
   return <Scroll class="flex-1 min-h-0" contentClass={content}
     contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>

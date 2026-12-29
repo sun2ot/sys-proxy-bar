@@ -71,6 +71,9 @@ function bytes(value?: number) {
   const order = Math.min(4, Math.max(0, Math.floor(Math.log(Math.max(1,value))/Math.log(1024))));
   return (value / 1024 ** order).toFixed(order ? 1 : 0) + " " + ["B","KB","MB","GB","TB"][order];
 }
+function rate(value?: number) {
+  return value == null ? "—" : bytes(value) + "/s";
+}
 function time(value?: string | number | null, full = false) {
   if (value == null) return "";
   const date = new Date(value);
@@ -222,10 +225,49 @@ function ConnectionDetail(props:Props&{record:()=>ObservedConnection; close:()=>
   </View>;
 }
 const statuses = ["全部","活动","已关闭"] as const;
-const sorts = ["时间","上传","下载","速度"] as const;
+type SortColumn = "time" | "target" | "upload" | "uploadSpeed" | "download" | "downloadSpeed";
+type SortDirection = "asc" | "desc";
+type SortState = {column: SortColumn; direction: SortDirection};
+
+function SortArrows(props: {active: boolean; direction: SortDirection}) {
+  return <Canvas style={{width:12,height:18}} draw={(cx,size)=>{
+    cx.scale(size.width/12,size.height/18);
+    const colors=palette();
+    const triangle=(y:number,up:boolean,selected:boolean)=>{
+      cx.fillStyle=selected?colors.primary:colors.muted;
+      cx.beginPath();
+      if(up){cx.moveTo(6,y);cx.lineTo(1.5,y+5);cx.lineTo(10.5,y+5);}
+      else {cx.moveTo(1.5,y);cx.lineTo(10.5,y);cx.lineTo(6,y+5);}
+      cx.closePath();cx.fill();
+    };
+    triangle(1,true,props.active&&props.direction==="asc");
+    triangle(12,false,props.active&&props.direction==="desc");
+  }}/>
+}
+function SortHeader(props: {column: SortColumn; label: string; className: string; sort: () => SortState; onPress: (column: SortColumn) => void}) {
+  const active=()=>props.sort().column===props.column;
+  const direction=()=>active()?props.sort().direction:"desc" as SortDirection;
+  const next=()=>active()&&props.sort().direction==="desc"?"asc":"desc";
+  return <Button testID={"connection-sort-"+props.column} accessibilityLabel={`按${props.label}${next()==="asc"?"升序":"降序"}排列`} selected={active()}
+    class={props.className+" min-h-10 rounded-lg px-1 flex-row items-center justify-center gap-1 active:bg-card"} onPress={()=>props.onPress(props.column)}>
+    <Text class={"text-xs font-semibold min-w-0 "+(active()?accent:muted)} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{props.label}</Text>
+    <SortArrows active={active()} direction={direction()}/>
+  </Button>;
+}
+function ConnectionHeader(props: {sort: () => SortState; onSort: (column: SortColumn) => void}) {
+  return <View testID="connection-header" class="min-w-[680px] flex-row items-center min-h-11 px-2 bg-muted rounded-xl">
+    <SortHeader column="time" label="时间" className="w-[70px] shrink-0" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="upload" label="上传量" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="uploadSpeed" label="上传速度" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="download" label="下载量" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="downloadSpeed" label="下载速度" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="target" label="域名/IP" className="flex-1 min-w-[170px]" sort={props.sort} onPress={props.onSort}/>
+    <View class="w-11 shrink-0"/>
+  </View>;
+}
 
 export function RequestsPage(props:Props&{active:()=>boolean}) {
-  const search=signal(""), status=signal<typeof statuses[number]>("全部"), sort=signal<typeof sorts[number]>("时间");
+  const search=signal(""), status=signal<typeof statuses[number]>("全部"), sort=signal<SortState>({column:"time",direction:"desc"});
   const selected=signal<ObservedConnection|null>(null);
   const detailOpen=signal(false);
   const detailTab=signal<"info"|"timeline">("info");
@@ -233,6 +275,7 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
   const processFilter=signal(""), hiddenHost=signal("");
   const follow=signal(true);
   const paused=signal<ObservedConnection[]>([]);
+  const tableWidth=signal(0);
   effect(()=>{
     if(props.active())return;
     detailOpen.set(false);
@@ -251,12 +294,20 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
       if(processFilter() && process(c)!==processFilter() || hiddenHost() && title(c)===hiddenHost()) return false;
       return !term || [title(c),process(c),c.metadata?.destinationIP,rule(c),...(c.chains??[])].join(" ").toLowerCase().includes(term);
     }).sort((a,b)=>{
-      if(sort()==="上传")return (b.connection.upload??0)-(a.connection.upload??0);
-      if(sort()==="下载")return (b.connection.download??0)-(a.connection.download??0);
-      if(sort()==="速度")return (b.up??0)+(b.down??0)-(a.up??0)-(a.down??0);
-      return (Date.parse(b.connection.start??"")||b.firstSeen)-(Date.parse(a.connection.start??"")||a.firstSeen);
+      const current=sort();
+      const direction=current.direction==="asc"?1:-1;
+      if(current.column==="target")return direction*title(a.connection).localeCompare(title(b.connection),undefined,{numeric:true,sensitivity:"base"});
+      if(current.column==="upload")return direction*((a.connection.upload??0)-(b.connection.upload??0));
+      if(current.column==="uploadSpeed")return direction*((a.up??0)-(b.up??0));
+      if(current.column==="download")return direction*((a.connection.download??0)-(b.connection.download??0));
+      if(current.column==="downloadSpeed")return direction*((a.down??0)-(b.down??0));
+      return direction*((Date.parse(a.connection.start??"")||a.firstSeen)-(Date.parse(b.connection.start??"")||b.firstSeen));
     });
   });
+  function changeSort(column: SortColumn) {
+    const current=sort();
+    sort.set({column,direction:current.column===column&&current.direction==="desc"?"asc":"desc"});
+  }
   const split=()=>windowSize().width >= 980;
   async function closeAll(){
     const result=await AlertDialog.show({title:"关闭全部活动连接",description:"正在传输的数据可能中断。",actions:[{id:"cancel",label:"取消",role:"cancel"},{id:"close",label:"确认",role:"destructive"}]});
@@ -267,7 +318,6 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
       <View class={row}><Search value={search} onChange={search.set} placeholder="搜索连接"/>
         <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label="连接操作" text="⋯"/>}>
           <Choice label="关闭全部活动连接" disabled={props.busy()||!active()} action={()=>void closeAll()}/>
-          {sorts.map(value=><Choice label={value+"排序"} selected={sort()===value} action={()=>sort.set(value)}/>)}
         </Menu>
       </View>
       <View class="flex-row gap-1 items-center min-w-0">
@@ -281,29 +331,52 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
         {processFilter()?<Tool label="清除应用筛选" text="指定应用 ×" action={()=>processFilter.set("")}/>:null}
         {hiddenHost()?<Tool label="清除主机排除" text="隐藏指定主机 ×" action={()=>hiddenHost.set("")}/>:null}
       </View>:null}
-      <List testID="requests-list" class="flex-1 min-h-0" contentClass="pb-4 gap-1" contentStyle={{...pagePadding(0,16),gap:4}} each={shown()} keyExtractor={r=>r.connection.id} estimatedItemSize={72}
-        empty={()=><View class="items-center py-16"><Text class={muted}>{search()?"无匹配连接":"暂无连接"}</Text></View>}>
-        {item=><View class={card+" flex-row min-w-0"}>
-          <Button testID={"connection-"+item().connection.id} class="flex-1 min-w-0 flex-row items-center px-3 py-3 gap-2 active:bg-muted" onPress={()=>{selected.set(item());detailTab.set("info");detailOpen.set(true);}}>
-            <View class={"w-10 h-10 rounded-xl bg-muted items-center justify-center shrink-0"}><Text class={"text-sm font-semibold "+accent}>{item().connection.metadata?.network?.toUpperCase()||"↗"}</Text></View>
-            <View class="flex-1 min-w-0 gap-1">
-              <Text class={"text-sm font-medium "+ink} style={{numberOfLines:1}}>{title(item().connection)}</Text>
-              <Text class={"text-xs "+muted} style={{numberOfLines:1}}>{[item().endedObserved!=null?"已关闭":time(item().connection.start??item().firstSeen),process(item().connection),item().connection.chains?.at(-1)??rule(item().connection)].filter(Boolean).join(" · ")}</Text>
-            </View>
-            <View class="shrink-0 items-end gap-1 max-w-[80px]">
-              {item().up!=null||item().down!=null?<Text class={"text-xs font-medium "+ink} style={{numberOfLines:1}}>{bytes((item().up??0)+(item().down??0))}/s</Text>:null}
-              <Text class={"text-xs "+muted} style={{numberOfLines:1}}>{bytes((item().connection.upload??0)+(item().connection.download??0))}</Text>
-            </View>
-          </Button>
-          <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label={"连接操作 "+title(item().connection)} text="⋯"/>}>
-            <Choice label="复制主机" disabled={!item().connection.metadata?.host} action={()=>void copy(props,item().connection.metadata!.host!,"已复制主机")}/>
-            <Choice label="复制摘要" action={()=>void copy(props,summary(item()),"已复制摘要")}/>
-            {process(item().connection)?<Choice label="仅此应用" action={()=>processFilter.set(process(item().connection))}/>:null}
-            <Choice label="隐藏此主机" action={()=>hiddenHost.set(title(item().connection))}/>
-            {item().endedObserved==null?<Choice label="关闭连接" disabled={props.busy()} action={()=>void props.mutate("connection-close",{id:item().connection.id})}/>:null}
-          </Menu>
-        </View>}
-      </List>
+      <View testID="connection-table-viewport" class="flex-1 min-h-0 min-w-0 overflow-hidden" onLayout={({bounds})=>tableWidth.set(bounds.size.width)}>
+        <Scroll testID="connection-table-scroll" horizontal scrollbar={false} fadingEdgeLength={{end:24}} class="flex-1 min-h-0 min-w-0" style={{width:tableWidth()||undefined}}>
+          <View class="flex-1 min-h-0 min-w-[680px]">
+            {shown().length?<ConnectionHeader sort={sort} onSort={changeSort}/>:null}
+            <List testID="requests-list" class="flex-1 min-h-0" contentClass="pb-4 gap-1" contentStyle={{...pagePadding(0,16),gap:4}} each={shown()} keyExtractor={r=>r.connection.id} estimatedItemSize={72}
+              empty={()=><View class="items-center py-16"><Text class={muted}>{search()?"无匹配连接":"暂无连接"}</Text></View>}>
+              {item=>{
+                const record=item(), c=record.connection, target=endpoint(c.metadata?.destinationIP,c.metadata?.destinationPort), secondary=[target!==title(c)?target:"",process(c),rule(c)].filter(Boolean).join(" · ");
+                return <View class={card+" min-w-[680px] flex-row p-0"}>
+                  <Button testID={"connection-"+c.id} class="flex-1 min-w-0 flex-row items-center px-2 py-2 gap-1 active:bg-muted" onPress={()=>{selected.set(record);detailTab.set("info");detailOpen.set(true);}}>
+                    <View class="w-[70px] shrink-0 min-w-0 justify-center gap-0.5">
+                      <Text class={"text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.7} style={{numberOfLines:1}}>{record.endedObserved!=null?"已关闭":time(c.start??record.firstSeen)}</Text>
+                      <Text class={"text-[10px] "+muted} style={{numberOfLines:1}}>{c.metadata?.network?.toUpperCase()??""}</Text>
+                    </View>
+                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
+                      <Text class={"text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{bytes(c.upload)}</Text>
+                    </View>
+                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
+                      <Text class={"text-xs font-medium "+accent} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{rate(record.up)}</Text>
+                    </View>
+                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
+                      <Text class={"text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{bytes(c.download)}</Text>
+                    </View>
+                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
+                      <Text class={"text-xs font-medium "+accent} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{rate(record.down)}</Text>
+                    </View>
+                    <View class="flex-1 min-w-[170px] justify-center gap-0.5">
+                      <Text class={"text-sm font-medium "+ink} style={{numberOfLines:1}}>{title(c)}</Text>
+                      <Text class={"text-[10px] "+muted} style={{numberOfLines:1}}>{secondary||c.metadata?.type||""}</Text>
+                    </View>
+                  </Button>
+                  <View class="w-11 shrink-0 items-center justify-center">
+                    <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label={"连接操作 "+title(c)} text="⋯"/>}>
+                      <Choice label="复制主机" disabled={!c.metadata?.host} action={()=>void copy(props,c.metadata!.host!,"已复制主机")}/>
+                      <Choice label="复制摘要" action={()=>void copy(props,summary(record),"已复制摘要")}/>
+                      {process(c)?<Choice label="仅此应用" action={()=>processFilter.set(process(c))}/>:null}
+                      <Choice label="隐藏此主机" action={()=>hiddenHost.set(title(c))}/>
+                      {record.endedObserved==null?<Choice label="关闭连接" disabled={props.busy()} action={()=>void props.mutate("connection-close",{id:c.id})}/>:null}
+                    </Menu>
+                  </View>
+                </View>;
+              }}
+            </List>
+          </View>
+        </Scroll>
+      </View>
     </View>
     {split()&&detailOpen()&&selected()?<View class="w-[44%] min-w-0 min-h-0 p-3 bg-card rounded-[20px]"><ConnectionDetail {...props} record={()=>selectedRecord()!} tab={detailTab} close={()=>detailOpen.set(false)}/></View>:null}
     {!split()? <Sheet open={detailOpen()} accessibilityLabel="连接详情" popupClass={sheet} grabber closeOnSwipe closeOnEscape closeOnBackdropPress onOpenChange={({open})=>{if(!open)detailOpen.set(false);}}>

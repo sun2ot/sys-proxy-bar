@@ -5,6 +5,7 @@ function fixture(remote=false) {
   let running = true, connected = false, mode = "rule", selected = "DIRECT";
   let connections = [{ id: "conn", metadata: { host: "fixture.invalid" }, rule: "MATCH", upload: 100, download: 200 }];
   const commands: Request[] = [];
+  const geoResources = [{id:"geoip",file:"GeoIP.dat",present:true,size:1024},{id:"geosite",file:"GeoSite.dat",present:false,size:null},{id:"country",file:"Country.mmdb",present:true,size:2048},{id:"asn",file:"GeoLite2-ASN.mmdb",present:true,size:4096}];
   const profiles = [{ id: "p1", name: "测试配置", active: true, remote, ...(remote?{updatedAt:1798000000,usage:{upload:1400,download:3120,total:1048576}}:{}) }];
   const snapshot = () => ({ status: { running, port: 7890, profiles, ports: {} }, runtime: {
     mode, version: "fixture", uptimeSeconds: 12, memory: 41943040,
@@ -26,6 +27,7 @@ function fixture(remote=false) {
       if (request.command === "start") running = true;
       if (request.command === "stop") running = false;
       if (request.command === "rules-read") return {configured:true,id:"p1",revision:"r1",original:["DOMAIN,fixture-rule,DIRECT","MATCH,DIRECT"],effective:["DOMAIN,fixture-rule,DIRECT","MATCH,DIRECT"],overlay:{prepend:[],append:[],delete:[],replace:{}},policies:["DIRECT","REJECT"],ruleSets:[],subRules:[],providers:[]};
+      if (request.command === "geo-read" || request.command === "geo-update") return { resources: geoResources };
       if (request.command === "profile-read") return { id: "p1", name: "测试配置", yaml: "mode: rule", revision: "r1" };
       if (request.command === "profile-create") profiles.push({ id: "p2", name: String(request.params.name), active: false, remote: false });
       return snapshot();
@@ -91,6 +93,17 @@ test("Windows dashboard uses desktop host without Android VPN actions", async ()
   await app.waitFor("text:测试节点");
   await app.press("text:测试节点");
   expect(mock.commands.some(c => c.command === "proxy-select")).toBe(true);
+});
+test("desktop Geo resources read status and update an individual file", async () => {
+  const mock = fixture();
+  const app = await open("./native.tsx", { platform: "linux", width: 393, height: 850, host: { handlers: mock.handlers } });
+  await app.waitFor("text:运行中");
+  await app.press("label:工具");
+  await app.press("text:Geo 资源");
+  await app.waitFor("text:Country MMDB");
+  await app.press("label:更新 GeoSite");
+  expect(mock.commands.some(c => c.command === "geo-read")).toBe(true);
+  expect(mock.commands.some(c => c.command === "geo-update" && c.params.id === "geosite")).toBe(true);
 });
 test("compact Android viewport retains controls in dark mode", async () => {
   const mock = fixture();

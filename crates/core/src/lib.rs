@@ -1,6 +1,7 @@
 mod config;
 mod dns;
 mod exit_ip;
+mod geo;
 #[cfg(windows)]
 mod job;
 #[cfg(windows)]
@@ -10,6 +11,8 @@ mod network;
 pub use network::NetworkSettings;
 mod profiles;
 mod rules;
+#[cfg(target_os = "linux")]
+mod startup;
 mod sync;
 #[cfg(windows)]
 mod update;
@@ -38,6 +41,7 @@ use std::{
 use uuid::Uuid;
 
 pub type Shared = Arc<Mutex<Engine>>;
+pub use geo::install_geo_resources;
 pub use web::serve;
 
 const DEFAULT_YAML: &str = "mode: rule\nlog-level: info\nrules:\n  - MATCH,DIRECT\n";

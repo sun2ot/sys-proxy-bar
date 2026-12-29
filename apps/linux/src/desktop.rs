@@ -78,10 +78,11 @@ impl ksni::Tray for Tray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::{CheckmarkItem, StandardItem};
+        use ksni::menu::StandardItem;
         vec![
             StandardItem {
                 label: "打开 Relay".into(),
+                icon_name: "relay".into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.actions.send(Action::Home);
                 }),
@@ -89,18 +90,28 @@ impl ksni::Tray for Tray {
             }
             .into(),
             ksni::MenuItem::Separator,
-            CheckmarkItem {
+            StandardItem {
                 label: "系统代理".into(),
-                checked: self.state.system,
+                icon_name: if self.state.system {
+                    "relay-menu-checkbox-on"
+                } else {
+                    "relay-menu-checkbox-off"
+                }
+                .into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.actions.send(Action::System);
                 }),
                 ..Default::default()
             }
             .into(),
-            CheckmarkItem {
+            StandardItem {
                 label: "TUN 模式".into(),
-                checked: self.state.tun,
+                icon_name: if self.state.tun {
+                    "relay-menu-checkbox-on"
+                } else {
+                    "relay-menu-checkbox-off"
+                }
+                .into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.actions.send(Action::Tun);
                 }),
@@ -110,6 +121,7 @@ impl ksni::Tray for Tray {
             ksni::MenuItem::Separator,
             StandardItem {
                 label: "退出".into(),
+                icon_name: "application-exit".into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.actions.send(Action::Exit);
                 }),
@@ -236,6 +248,7 @@ pub fn run() -> Result<()> {
     }
     let open_requested = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGUSR1, open_requested.clone())?;
+    relay_core::install_geo_resources(&PathBuf::from("/usr/lib/relay/geo"), &dir)?;
     let binary = relay_core::active_binary(&dir, "/usr/lib/relay/mihomo".into())?;
     let mut engine = Engine::open(dir.clone(), binary)?;
     proxy.restore()?;

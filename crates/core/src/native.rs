@@ -378,6 +378,12 @@ impl Engine {
                 ))
             }
             "rules-providers-update" => return self.rules_provider_update(None),
+            #[cfg(target_os = "linux")]
+            "startup-read" => return self.startup_read(),
+            #[cfg(target_os = "linux")]
+            "startup-save" => return self.startup_save(params),
+            "geo-read" => return self.geo_read(),
+            "geo-update" => return self.geo_update(params.get("id").and_then(Value::as_str)),
             "exit-ip" => return self.exit_ip(params["allowDirect"].as_bool().unwrap_or(false)),
             "snapshot" => return self.native_snapshot(),
             "runtime" => return self.native_runtime(),

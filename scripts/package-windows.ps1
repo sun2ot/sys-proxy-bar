@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 if (!$Payload) { $Payload = Join-Path $root 'build/components/windows' }
 $Payload = (Resolve-Path -LiteralPath $Payload).Path
-foreach ($file in 'Relay.exe','Relay-ui.exe','mihomo.exe','LICENSE','nsh/bundle.nshc') {
+foreach ($file in 'Relay.exe','Relay-ui.exe','mihomo.exe','LICENSE','nsh/bundle.nshc','geo/GeoIP.dat','geo/GeoSite.dat','geo/Country.mmdb','geo/GeoLite2-ASN.mmdb') {
     if (!(Test-Path -LiteralPath (Join-Path $Payload $file) -PathType Leaf)) { throw "Missing Windows payload: $file" }
 }
 if (!$InnoSetupCompiler) {

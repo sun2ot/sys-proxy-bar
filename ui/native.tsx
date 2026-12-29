@@ -76,7 +76,7 @@ const nav: { page: Page; label: string; glyph: string }[] = [
   { page: "profiles", label: "配置", glyph: "file" },
   { page: "tools", label: "工具", glyph: "tools" },
 ];
-const titles: Record<Page, string> = { dashboard: "仪表盘", proxies: "代理", profiles: "配置", tools: "工具", connections: "请求", logs: "日志", rules: "规则", network:"网络", dns:"DNS", theme:"主题", about:"关于", access:"访问控制", edit:"编辑配置" };
+const titles: Record<Page, string> = { dashboard: "仪表盘", proxies: "代理", profiles: "配置", tools: "工具", connections: "请求", logs: "日志", rules: "规则", network:"网络", dns:"DNS", geo:"Geo 资源", theme:"主题", about:"关于", access:"访问控制", edit:"编辑配置" };
 const ink = "text-foreground";
 const muted = "text-muted-foreground";
 const accent = "text-primary";
@@ -105,7 +105,8 @@ function setRuntime(value: Runtime) {
   if(JSON.stringify(next)!==JSON.stringify(groups()))groups.set(next);
 }
 async function command<T>(name: string, params: Record<string, unknown> = {}): Promise<T> {
-  return await host.call("client.command", { command: name, params }, { timeout: 180000 }) as T;
+  const timeout=name.startsWith("geo-")?900000:180000;
+  return await host.call("client.command", { command: name, params }, { timeout }) as T;
 }
 async function checkExit(force = false) {
   if (!ready() || page() !== "dashboard" || vpn().state === "connecting" || vpn().state === "disconnecting") return;
@@ -530,7 +531,7 @@ function Nav() {
 function Screen(props: { value: Page }) {
   // Simple scroll pages run beneath the header. Multi-control pages keep
   // search/filter controls pinned, but their list still runs beneath the dock.
-  const overlaysHeader=()=>["dashboard","profiles","tools","network","dns","theme","about","edit"].includes(props.value);
+  const overlaysHeader=()=>["dashboard","profiles","tools","network","dns","geo","theme","about","edit"].includes(props.value);
   const headerHeight=signal(0);
   const chrome={
     top:()=>overlaysHeader()?((headerHeight()||safeArea().top+60)+12):0,

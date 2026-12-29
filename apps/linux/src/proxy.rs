@@ -113,7 +113,15 @@ impl Settings {
                 "mode" => if pac.is_some() { "'auto'" } else { "'manual'" }.into(),
                 "host" => "'127.0.0.1'".into(),
                 "port" => port.to_string(),
-                "ignore-hosts" => serde_json::to_string(&settings.bypass_domain).unwrap(),
+                "ignore-hosts" => format!(
+                    "[{}]",
+                    settings
+                        .bypass_domain
+                        .iter()
+                        .map(|value| format!("'{value}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
                 "autoconfig-url" => format!("'{}'", pac.unwrap_or_default()),
                 _ => "false".into(),
             };
@@ -268,6 +276,24 @@ impl Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnome_ignore_hosts_uses_gsettings_variant_format() {
+        let network = relay_core::NetworkSettings {
+            bypass_domain: vec!["localhost".into(), "127.*".into(), "<local>".into()],
+            ..Default::default()
+        };
+        let applied = Settings {
+            kde: BTreeMap::new(),
+            gnome: BTreeMap::new(),
+        }
+        .with_network(17890, &network, None);
+
+        assert_eq!(
+            applied.gnome["/ignore-hosts"],
+            "['localhost', '127.*', '<local>']"
+        );
+    }
 
     #[test]
     #[ignore = "requires an isolated KDE configuration and GSettings session"]

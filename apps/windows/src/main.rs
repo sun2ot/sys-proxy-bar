@@ -469,6 +469,7 @@ fn run() -> Result<()> {
     let dir = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA")?)
         .join("RelayClient");
     let bundle = env::current_exe()?.parent().unwrap().to_owned();
+    relay_core::install_geo_resources(&bundle.join("geo"), &dir)?;
     let binary = relay_core::active_binary(&dir, bundle.join("mihomo.exe"))?;
     let mut engine = Engine::open(dir.clone(), binary)?;
     let proxy = Proxy::new(&dir);

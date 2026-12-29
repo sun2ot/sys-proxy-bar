@@ -16,7 +16,7 @@
 
 Relay 是一个由 Rust 与 [Native Shell（NSH）](https://github.com/longbridge/nsh) 构建的 [Mihomo](https://github.com/MetaCubeX/mihomo) 客户端。三个平台共用原生交互界面，以 [FlClash](https://github.com/chen08209/FlClash) 为主要设计参考，同时采用各自的系统代理、TUN 与 VPN 能力。订阅、配置和核心运行均在本机完成。
 
-**目前处于内测阶段（0.2.10，Android build 14）。** 本项目欢迎真实场景的使用反馈。
+**目前处于内测阶段（0.2.13，Android build 17）。** 本项目欢迎真实场景的使用反馈。
 
 ## 功能
 

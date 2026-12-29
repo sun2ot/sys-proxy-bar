@@ -37,6 +37,7 @@ def main():
     version = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     components = root / "build/components/linux"
     package = root / "apps/linux/package"
+    geo = components / "geo"
     binary = args.binary.read_bytes()
     if binary[:4] != b"\x7fELF" or binary[4:6] != b"\x02\x01" or binary[18:20] != b"\x3e\x00":
         raise ValueError("relay-linux 必须为 Linux amd64 ELF")
@@ -56,6 +57,8 @@ def main():
         ("usr/share/applications/net.relay.client.desktop", (package / "relay.desktop").read_bytes(), 0o644),
         ("usr/share/icons/hicolor/scalable/apps/relay.svg", (root / "assets/icons/relay-app.svg").read_bytes(), 0o644),
         ("usr/share/icons/hicolor/scalable/apps/net.relay.client.svg", (root / "assets/icons/relay-app.svg").read_bytes(), 0o644),
+        ("usr/share/icons/hicolor/scalable/apps/relay-menu-checkbox-on.svg", (root / "assets/icons/relay-menu-checkbox-on.svg").read_bytes(), 0o644),
+        ("usr/share/icons/hicolor/scalable/apps/relay-menu-checkbox-off.svg", (root / "assets/icons/relay-menu-checkbox-off.svg").read_bytes(), 0o644),
         (
             "usr/share/polkit-1/actions/org.relay.client.policy",
             (package / "org.relay.client.policy").read_bytes(),
@@ -78,6 +81,11 @@ def main():
             0o644,
         ),
     ]
+    for name in ["GeoIP.dat", "GeoSite.dat", "Country.mmdb", "GeoLite2-ASN.mmdb"]:
+        resource = geo / name
+        if not resource.is_file():
+            raise ValueError(f"发行包缺少 Geo 资源：{name}")
+        files.append((f"usr/lib/relay/geo/{name}", resource.read_bytes(), 0o644))
     for path in sorted((components / "ui").rglob("*")):
         if path.is_file():
             files.append(("usr/share/relay/ui/" + path.relative_to(components / "ui").as_posix(), path.read_bytes(), 0o644))
