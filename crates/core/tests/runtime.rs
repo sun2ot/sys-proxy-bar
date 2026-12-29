@@ -330,7 +330,7 @@ fn native_commands_use_real_mihomo() -> Result<()> {
             .send_json(json!({"command":"snapshot","params":{}}))
             .is_err());
     }
-    let native = |command: &str, params| shared.lock().unwrap().native_command(command, params);
+    let native = |command: &str, params| Engine::execute_native(&shared, command, params);
     let initial = native("snapshot", json!({}))?;
     assert_eq!(initial["status"]["running"], true);
     let memory = initial["runtime"]["memory"]
