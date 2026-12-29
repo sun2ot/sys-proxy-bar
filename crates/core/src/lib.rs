@@ -207,6 +207,30 @@ pub fn install_ui(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+// Mihomo stores its Fake-IP pool allocation state in its SIGTERM handler.
+// A forced kill would lose that state even when store-fake-ip is enabled.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+fn stop_android_core(child: &mut Child, grace: Duration) {
+    if matches!(child.try_wait(), Ok(None))
+        && unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } == 0
+    {
+        let deadline = Instant::now() + grace;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => (),
+                Err(_) => break,
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Engine {
     pub fn open(dir: PathBuf, binary: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir)?;
@@ -349,8 +373,13 @@ impl Engine {
         self.started_at = None;
         self.traffic_sample = None;
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            #[cfg(target_os = "android")]
+            stop_android_core(&mut child, Duration::from_secs(2));
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 
@@ -1092,6 +1121,62 @@ mod controller_tests {
         );
         Ok(())
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn android_core_shutdown_saves_state_and_reaps_an_unresponsive_child() -> Result<()> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let directory = tempfile::tempdir()?;
+    let ready = directory.path().join("ready");
+    let saved = directory.path().join("fake-ip-state");
+    let descriptor = directory.path().join("vpn-descriptor");
+    fs::write(&descriptor, b"held by Android service")?;
+    let mut retained = File::open(descriptor)?;
+    for handler in ["trap ': > fake-ip-state; exit 0' TERM", "trap '' TERM"] {
+        // Model Android's parent-owned VPN descriptor: the child inherits
+        // its own copy, which must not close the service's descriptor.
+        let fd = retained.as_raw_fd();
+        let mut command = Command::new("sh");
+        command.current_dir(directory.path()).arg("-c").arg(format!(
+            "set -e; test -r /proc/self/fd/{fd}; {handler}; : > ready; while :; do :; done"
+        ));
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ready.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !ready.exists() {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("shutdown test child was not ready");
+        }
+        let started = Instant::now();
+        stop_android_core(&mut child, Duration::from_millis(250));
+        assert!(child.try_wait()?.is_some(), "owned child must be reaped");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        retained.seek(SeekFrom::Start(0))?;
+        let mut parent_data = String::new();
+        retained.read_to_string(&mut parent_data)?;
+        assert_eq!(parent_data, "held by Android service");
+        if handler.contains("fake-ip-state") {
+            assert!(saved.is_file(), "TERM handler must run before exit");
+            fs::remove_file(&saved)?;
+        } else {
+            assert!(!saved.exists());
+            assert!(started.elapsed() >= Duration::from_millis(250));
+        }
+        fs::remove_file(&ready)?;
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]

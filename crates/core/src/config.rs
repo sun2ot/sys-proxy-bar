@@ -159,6 +159,11 @@ pub fn render_with_network(
         .as_mapping_mut()
         .context("profile 应为映射")?;
     profile.insert("store-selected".into(), true.into());
+    // The Android VPN can replace its interface and core while applications
+    // still hold valid fake-IP DNS answers. Respect an explicit privacy opt-out.
+    if tun && fd.is_some() {
+        profile.entry("store-fake-ip".into()).or_insert(true.into());
+    }
     if let Some(mode) = mode {
         doc.insert("mode".into(), mode.into());
     }
@@ -670,6 +675,23 @@ dns: { enable: true, listen: '0.0.0.0:1053', nameserver: [1.1.1.1] }
         assert_eq!(config["tun"]["stack"], "gvisor");
         assert_eq!(config["tun"]["mtu"], 1500);
         assert_eq!(config["dns"]["enable"], true);
+        assert_eq!(config["profile"]["store-fake-ip"], true);
+    }
+
+    #[test]
+    fn fake_ip_persistence_defaults_only_for_android_vpn_and_honors_opt_out() {
+        let yaml = "profile: {store-fake-ip: false}\nrules: ['MATCH,DIRECT']";
+        let android: Value =
+            serde_yaml::from_str(&render(yaml, 19090, 17890, "", true, Some(42), None).unwrap())
+                .unwrap();
+        assert_eq!(android["profile"]["store-fake-ip"], false);
+        let yaml = "rules: ['MATCH,DIRECT']";
+        for (tun, fd) in [(true, None), (false, None)] {
+            let config: Value =
+                serde_yaml::from_str(&render(yaml, 19090, 17890, "", tun, fd, None).unwrap())
+                    .unwrap();
+            assert!(config["profile"].get("store-fake-ip").is_none());
+        }
     }
 
     #[test]

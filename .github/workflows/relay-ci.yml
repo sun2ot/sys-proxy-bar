@@ -248,6 +248,7 @@ jobs:
           cargo tree --locked --manifest-path apps/desktop-ui/Cargo.toml --no-default-features --features linux --target x86_64-unknown-linux-gnu --depth 1
           pwsh -File scripts/build-linux.ps1 -Python python3
           chmod +x build/components/linux/mihomo
+          python3 scripts/test-fakeip-restart.py build/components/linux/mihomo
       - name: Verify package payload and real core
         run: |
           set -euxo pipefail
