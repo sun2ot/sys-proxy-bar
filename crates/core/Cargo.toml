@@ -19,7 +19,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
 tiny_http = "0.12"
 ureq = { version = "2.12", features = ["json"] }
-fs2 = "0.4"
 rusty-s3 = { version = "0.8", default-features = false }
 base64 = "0.22"
 url = "2"

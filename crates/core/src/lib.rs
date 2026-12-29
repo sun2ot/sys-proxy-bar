@@ -24,7 +24,6 @@ mod web;
 pub use update::active_binary;
 
 use anyhow::{bail, ensure, Context, Result};
-use fs2::FileExt;
 use profiles::Profiles;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -133,7 +132,9 @@ impl Engine {
             .truncate(false)
             .write(true)
             .open(dir.join("client.lock"))?;
-        lock.try_lock_exclusive().context("客户端已在运行")?;
+        lock.try_lock()
+            .map_err(std::io::Error::from)
+            .context("客户端已在运行")?;
         let profiles = Profiles::open(&dir)?;
         let ports: Ports = match fs::read(dir.join("ports.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).context("无法读取应用端口设置")?,
@@ -799,6 +800,60 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[test]
+fn client_lock_excludes_other_processes_and_releases_on_drop() -> Result<()> {
+    const CHILD_DIR: &str = "RELAY_TEST_LOCK_CHILD_DIR";
+    const EXPECT_BLOCKED: &str = "RELAY_TEST_LOCK_EXPECT_BLOCKED";
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let opened = Engine::open(dir.into(), "unused".into());
+        if std::env::var_os(EXPECT_BLOCKED).is_some() {
+            let error = opened
+                .err()
+                .context("second process acquired an owned lock")?;
+            assert!(error.to_string().contains("客户端已在运行"));
+            return Ok(());
+        }
+        opened?;
+        return Ok(());
+    }
+
+    let data = tempfile::tempdir()?;
+    let child = |blocked: bool| -> Result<()> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "client_lock_excludes_other_processes_and_releases_on_drop",
+            ])
+            .env(CHILD_DIR, data.path())
+            .env_remove(EXPECT_BLOCKED);
+        if blocked {
+            command.env(EXPECT_BLOCKED, "1");
+        }
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "client lock child failed");
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("client lock child hung; try_lock must be nonblocking");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let owner = Engine::open(data.path().to_owned(), "unused".into())?;
+    child(true)?;
+    drop(owner);
+    child(false)?;
+    Ok(())
 }
 
 #[cfg(test)]
