@@ -6,14 +6,14 @@ cd "$root"
 : "${ANDROID_HOME:?Set ANDROID_HOME}"
 : "${JAVA_HOME:?Set JAVA_HOME}"
 sdk="$ANDROID_HOME"
-ndk="$sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-tools="$sdk/build-tools/35.0.0"
+ndk="$sdk/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+tools="$sdk/build-tools/35.0.1"
 android="$sdk/platforms/android-35/android.jar"
 cache="$root/build/downloads"
 components="$root/build/components/android"
 source="$root/apps/android/app/src/main"
-version=v1.19.34
-revision=0455d0d28c4526937380505153e65a843d8612e8
+version=v1.19.36
+revision=d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0
 nsh_version=v0.11.1
 read -ra abis <<< "${RELAY_ANDROID_ABIS:-arm64-v8a x86_64}"
 app_package="${RELAY_ANDROID_PACKAGE:-net.relay.client}"
@@ -37,7 +37,7 @@ get_asset() {
         mv "$cache/$name.tmp" "$cache/$name"
     fi
 }
-get_asset "mihomo-$revision.zip" 186e8fe5efccedeb01a0545fc27eff152ec196d70a9ecc030d5d06f105d3cab9 "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
+get_asset "mihomo-$revision.zip" a6ea60e8783b6c5206644317a366255b322788160d5ed969bb6cc832c921d459 "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
 get_asset "nsh-embed-android-$nsh_version.zip" 9102f125ad1effbe613f8ba07bb566d066819c179c7f1775907211337ca4e2c8 "https://github.com/longbridge/nsh/releases/download/$nsh_version/nsh-embed-android.zip"
 
 rm -f "$components/assets/dashboard.zip" "$components/assets/zashboard-LICENSE.txt"
@@ -62,7 +62,7 @@ for abi in "${abis[@]}"; do
     clang="$ndk/${triple}29-clang"
     (
         cd "$cache/mihomo-$revision"
-        GOOS=android GOARCH="$arch" GOTOOLCHAIN=go1.26.0 CGO_ENABLED=1 CC="$clang" \
+        GOOS=android GOARCH="$arch" GOTOOLCHAIN=go1.26.12 CGO_ENABLED=1 CC="$clang" \
             go build -buildvcs=false -tags cmfa,with_gvisor -trimpath \
               -ldflags "-s -w -linkmode external -extldflags=-Wl,-z,max-page-size=16384 -X github.com/metacubex/mihomo/constant.Version=$version" \
               -o "$components/jniLibs/$abi/libmihomo.so" .

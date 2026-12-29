@@ -13,7 +13,7 @@ function Get-Asset($repo, $tag, $name, $digest, $url = "https://github.com/$repo
     Move-Item -LiteralPath $temp -Destination $file -Force
     return $file
 }
-$tag = 'v1.19.34'
+$tag = 'v1.19.36'
 if ($Platform -eq 'android') {
     $assets = New-Item -ItemType Directory -Force "$out/assets"
     Remove-Item "$assets/dashboard.zip","$assets/zashboard-LICENSE.txt" -ErrorAction SilentlyContinue
@@ -36,10 +36,10 @@ if ($Platform -eq 'android') {
     } finally { $zip.Dispose() }
     & nsh build "$root/ui" --release --out "$assets/nsh"
     if ($LASTEXITCODE) { throw 'Native Shell bundle build failed' }
-    $revision = '0455d0d28c4526937380505153e65a843d8612e8'
-    $source = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-$revision.zip" '186e8fe5efccedeb01a0545fc27eff152ec196d70a9ecc030d5d06f105d3cab9' "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
+    $revision = 'd3dadabf36a8bc9b957f3b023e2b41d47cc17cd0'
+    $source = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-$revision.zip" 'a6ea60e8783b6c5206644317a366255b322788160d5ed969bb6cc832c921d459' "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
     Expand-Archive -LiteralPath $source -DestinationPath $cache -Force
-    $ndk = "$env:ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin"
+    $ndk = "$env:ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/windows-x86_64/bin"
     foreach ($abi in 'arm64-v8a','x86_64') {
         $arch,$triple = switch ($abi) {
             'arm64-v8a' { 'arm64','aarch64' }
@@ -51,7 +51,7 @@ if ($Platform -eq 'android') {
         $go.WorkingDirectory = "$cache/mihomo-$revision"
         $go.Environment['GOOS'] = 'android'
         $go.Environment['GOARCH'] = $arch
-        $go.Environment['GOTOOLCHAIN'] = 'go1.26.0'
+        $go.Environment['GOTOOLCHAIN'] = 'go1.26.12'
         $go.Environment['CGO_ENABLED'] = '1'
         $go.Environment['CC'] = "`"$ndk/$triple-linux-android29-clang.cmd`""
         foreach ($arg in 'build','-buildvcs=false','-tags','cmfa,with_gvisor','-trimpath','-ldflags',"-s -w -linkmode external -extldflags=-Wl,-z,max-page-size=16384 -X github.com/metacubex/mihomo/constant.Version=$tag",'-o',"$dir/libmihomo.so",'.') {
@@ -78,7 +78,7 @@ foreach ($asset in $geoAssets) {
 $dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
 $archives = @($dashboard)
 if ($Platform -eq 'linux') {
-    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" '2763f5b414527f7baf6dc57e3f82f3ab561eedf34bfd7c2f2cde1f7e592efe06'
+    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" 'fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69'
     $inputStream = [IO.File]::OpenRead($core)
     $gzip = [IO.Compression.GZipStream]::new($inputStream, [IO.Compression.CompressionMode]::Decompress)
     $outputStream = [IO.File]::Create("$out/mihomo")
@@ -86,7 +86,7 @@ if ($Platform -eq 'linux') {
     finally { $outputStream.Dispose(); $gzip.Dispose(); $inputStream.Dispose() }
 }
 if ($Platform -eq 'windows') {
-    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79'
+    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'db4f54de11ebc2e8dcfeb1fe5bee722a4cdcafe66c5f79fc652a55ad98911609'
     $archives += $core
 }
 Copy-Item "$root/notices/zashboard-LICENSE.txt" -Destination $out -Force
