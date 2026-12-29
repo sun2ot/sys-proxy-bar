@@ -4,13 +4,19 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.Uri;
 import android.net.VpnService;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import java.io.IOException;
+import java.util.Map;
+import java.util.Set;
 
 public final class Tunnel extends VpnService {
   enum State { OFF, CONNECTING, CONNECTED, DISCONNECTING }
@@ -23,9 +29,50 @@ public final class Tunnel extends VpnService {
   private static Tunnel active;
   private ParcelFileDescriptor device;
   private AppRouting routing;
+  private Map<String, Integer> appliedPackages;
   private int proxyPort;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Runnable checkCore = () -> Client.worker.execute(this::checkConnection);
+
+  private final BroadcastReceiver packagesChanged = new BroadcastReceiver() {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+      Uri data = intent.getData();
+      if (data == null) return;
+      if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
+          && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+      String name = data.getSchemeSpecificPart();
+      Client.worker.execute(() -> applyPackageChange(name));
+    }
+  };
+
+  @Override
+  public void onCreate() {
+    super.onCreate();
+    IntentFilter filter = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+    filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+    filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+    filter.addDataScheme("package");
+    if (Build.VERSION.SDK_INT >= 33) {
+      registerReceiver(packagesChanged, filter, Context.RECEIVER_NOT_EXPORTED);
+      return;
+    }
+    registerReceiver(packagesChanged, filter);
+  }
+
+  private void applyPackageChange(String name) {
+    if (active != this || state != State.CONNECTED || !routing.activePackages().contains(name)) return;
+    try {
+      Map<String, Integer> installed = routing.resolve(this);
+      if (!routing.needsRebuild(routing, appliedPackages, installed)) return;
+      VpnNetwork network = VpnNetwork.load(this);
+      establish(builder(routing, network, installed), routing, network, installed);
+    } catch (IOException | RuntimeException error) {
+      // The previous UID set is no longer the requested policy after install/remove.
+      Client.lastError = "应用名单已失效，VPN 已断开：" + error.getMessage();
+      stopTunnel(0);
+    }
+  }
 
   static State state() {
     return state;
@@ -68,7 +115,9 @@ public final class Tunnel extends VpnService {
           if (device != null) return;
           try {
             AppRouting saved = AppRouting.load(this);
-            establish(saved, VpnNetwork.load(this));
+            VpnNetwork network = VpnNetwork.load(this);
+            Map<String, Integer> installed = saved.resolve(this);
+            establish(builder(saved, network, installed), saved, network, installed);
             active = this;
             Client.lastError = "";
             setState(this, State.CONNECTED);
@@ -97,18 +146,20 @@ public final class Tunnel extends VpnService {
         this, 0, new Intent(this, Home.class), PendingIntent.FLAG_IMMUTABLE);
   }
 
-  private Builder builder(AppRouting policy, VpnNetwork network) throws IOException {
+  private Builder builder(AppRouting policy, VpnNetwork network, Map<String, Integer> installed)
+      throws IOException {
     Builder vpn = new Builder()
         .setSession("Relay")
         .setBlocking(false)
         .setConfigureIntent(openHome());
     network.apply(vpn);
-    policy.apply(this, vpn);
+    policy.apply(vpn, installed);
     return vpn;
   }
 
-  private void establish(AppRouting policy,VpnNetwork network) throws IOException {
-    ParcelFileDescriptor next = builder(policy,network).establish();
+  private void establish(Builder builder, AppRouting policy, VpnNetwork network,
+      Map<String, Integer> installed) throws IOException {
+    ParcelFileDescriptor next = builder.establish();
     if (next == null) throw new IOException("VPN 授权已失效");
     try {
       Client.call(this, 2, next.getFd());
@@ -120,48 +171,59 @@ public final class Tunnel extends VpnService {
     ParcelFileDescriptor previous = device;
     device = next;
     routing = policy;
+    appliedPackages = installed;
     proxyPort = network.proxyPort();
     if (previous != null) previous.close();
   }
 
-  static void saveRouting(Context context, AppRouting next) throws IOException {
-    next.validateAllowList(context);
+  static Set<String> saveRouting(Context context, AppRouting next) throws IOException {
+    Map<String, Integer> installed = next.resolve(context);
+    Set<String> unavailable = next.unavailablePackages(installed);
     Tunnel tunnel = active;
-    if (tunnel == null) {
+    if (tunnel == null || state == State.DISCONNECTING) {
       next.save(context);
-      return;
+      return unavailable;
     }
     AppRouting previous = tunnel.routing;
-    if (previous.mode == next.mode && previous.activePackages().equals(next.activePackages())) {
+    if (!next.needsRebuild(previous, tunnel.appliedPackages, installed)) {
       next.save(context);
       tunnel.routing = next;
-      return;
+      return unavailable;
     }
-    VpnNetwork network=VpnNetwork.load(tunnel);
+
+    VpnNetwork network = VpnNetwork.load(tunnel);
+    Builder candidate = tunnel.builder(next, network, installed);
     try {
-      tunnel.establish(next,network);
+      // Android registers a new VPN NetworkAgent when the application list changes.
+      // Success requires both this interface and its Mihomo descriptor to be ready.
+      tunnel.establish(candidate, next, network, installed);
       next.save(context);
     } catch (IOException | RuntimeException error) {
       try {
-        tunnel.establish(previous,network);
+        Map<String, Integer> restored = previous.resolve(tunnel);
+        tunnel.establish(tunnel.builder(previous, network, restored), previous, network, restored);
+        previous.save(context);
       } catch (IOException | RuntimeException restoreError) {
         tunnel.stopTunnel(0);
         throw new IOException("应用名单失败，VPN 已断开：" + error.getMessage(), restoreError);
       }
       throw error;
     }
+    return unavailable;
   }
 
   static void refreshProxyPort() throws IOException {
-    Tunnel tunnel=active;
-    if(tunnel==null||tunnel.proxyPort==0) return;
-    VpnNetwork network=VpnNetwork.load(tunnel);
-    if(network.proxyPort()==tunnel.proxyPort) return;
+    Tunnel tunnel = active;
+    if (tunnel == null || tunnel.proxyPort == 0) return;
+    VpnNetwork network = VpnNetwork.load(tunnel);
+    if (network.proxyPort() == tunnel.proxyPort) return;
     try {
-      tunnel.establish(tunnel.routing,network);
-    } catch(IOException|RuntimeException error) {
+      Map<String, Integer> installed = tunnel.routing.resolve(tunnel);
+      tunnel.establish(tunnel.builder(tunnel.routing, network, installed),
+          tunnel.routing, network, installed);
+    } catch (IOException | RuntimeException error) {
       tunnel.stopTunnel(0);
-      throw new IOException("代理端口已改变，VPN 已断开",error);
+      throw new IOException("代理端口已改变，VPN 已断开", error);
     }
   }
 
@@ -201,11 +263,13 @@ public final class Tunnel extends VpnService {
       Client.lastError = error.getMessage();
     } finally {
       device = null;
+      appliedPackages = null;
     }
   }
 
   @Override
   public void onDestroy() {
+    unregisterReceiver(packagesChanged);
     Client.worker.execute(
         () -> {
           if (active != this) return;

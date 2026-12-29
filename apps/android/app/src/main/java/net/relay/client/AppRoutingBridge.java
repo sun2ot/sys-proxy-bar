@@ -65,8 +65,10 @@ final class AppRoutingBridge {
         if (preferred == AppRouting.Mode.ALL) throw new IllegalArgumentException("无效的访问控制模式");
         AppRouting.Mode mode = value.getBoolean("enabled") ? preferred : AppRouting.Mode.ALL;
         AppRouting next = new AppRouting(mode, preferred, names(value, "allowed"), names(value, "excluded"));
-        Tunnel.saveRouting(activity, next);
-        reply.resolve(policy(next));
+        Set<String> unavailable = Tunnel.saveRouting(activity, next);
+        Map<String, Object> saved = policy(next);
+        saved.put("unavailable", new ArrayList<>(new TreeSet<>(unavailable)));
+        reply.resolve(saved);
       } catch (Exception error) {
         reply.reject(error.getMessage());
       }

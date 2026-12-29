@@ -7,6 +7,9 @@ import android.net.VpnService;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.Set;
 
 final class AppRouting {
@@ -55,43 +58,51 @@ final class AppRouting {
     if (!saved) throw new IOException("无法保存分应用代理设置");
   }
 
-  void apply(Context context, VpnService.Builder builder) throws IOException {
-    String relay = context.getPackageName();
-    if (mode != Mode.ALLOW) addPackage(builder, relay);
-    if (mode == Mode.ALL) return;
-    int installed = 0;
+  Map<String, Integer> resolve(Context context) throws IOException {
+    return resolve(context.getPackageName(), context.getApplicationInfo().uid, name -> {
+      try {
+        return context.getPackageManager().getApplicationInfo(name, 0).uid;
+      } catch (PackageManager.NameNotFoundException missing) {
+        return null;
+      }
+    });
+  }
+
+  Map<String, Integer> resolve(String relay, int relayUid, Function<String, Integer> uid)
+      throws IOException {
+    Map<String, Integer> installed = new TreeMap<>();
+    if (mode != Mode.ALLOW) installed.put(relay, relayUid);
     for (String name : activePackages()) {
       if (relay.equals(name)) continue;
-      if (addPackage(builder, name)) installed++;
+      Integer resolved = uid.apply(name);
+      if (resolved != null) installed.put(name, resolved);
     }
-    if (mode == Mode.ALLOW && installed == 0) throw emptyAllowList();
+    // An empty list passed to Android's builder means ALL apps, not no apps.
+    if (mode == Mode.ALLOW && installed.isEmpty()) {
+      throw new IOException("请至少选择一个仍已安装的应用");
+    }
+    return Collections.unmodifiableMap(installed);
   }
 
-  void validateAllowList(Context context) throws IOException {
-    if (mode != Mode.ALLOW) return;
-    for (String name : allowed) {
-      if (context.getPackageName().equals(name)) continue;
+  boolean needsRebuild(AppRouting previous, Map<String, Integer> applied,
+      Map<String, Integer> resolved) {
+    return mode != previous.mode || !applied.equals(resolved);
+  }
+
+  Set<String> unavailablePackages(Map<String, Integer> installed) {
+    Set<String> unavailable = new HashSet<>(activePackages());
+    unavailable.removeAll(installed.keySet());
+    return unavailable;
+  }
+
+  void apply(VpnService.Builder builder, Map<String, Integer> installed) throws IOException {
+    for (String name : installed.keySet()) {
       try {
-        context.getPackageManager().getApplicationInfo(name, 0);
-        return;
+        if (mode == Mode.ALLOW) builder.addAllowedApplication(name);
+        if (mode != Mode.ALLOW) builder.addDisallowedApplication(name);
       } catch (PackageManager.NameNotFoundException missing) {
-        continue;
+        throw new IOException("无法应用分应用代理：" + name + " 已卸载或不可见", missing);
       }
-    }
-    throw emptyAllowList();
-  }
-
-  private static IOException emptyAllowList() {
-    return new IOException("请至少选择一个仍已安装的应用");
-  }
-
-  private boolean addPackage(VpnService.Builder builder, String name) {
-    try {
-      if (mode == Mode.ALLOW) builder.addAllowedApplication(name);
-      if (mode != Mode.ALLOW) builder.addDisallowedApplication(name);
-      return true;
-    } catch (PackageManager.NameNotFoundException missing) {
-      return false;
     }
   }
 }

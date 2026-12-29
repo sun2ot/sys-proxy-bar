@@ -41,7 +41,7 @@ pub extern "system" fn Java_net_relay_client_Client_command(
             0 => Ok(String::new()),
             2 => {
                 anyhow::ensure!(fd >= 0, "VPN 文件描述符无效");
-                engine.set_tun(true, Some(fd))?;
+                engine.attach_vpn(fd)?;
                 Ok(String::new())
             }
             3 => {

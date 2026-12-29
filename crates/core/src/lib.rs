@@ -545,6 +545,21 @@ impl Engine {
         self.start_error = result.as_ref().err().map(|error| format!("{error:#}"));
         result
     }
+    // Android owns the actual VPN interface. A replacement descriptor supplied
+    // after Builder.establish() can invalidate the previous interface, so only
+    // the service can roll back by establishing a fresh interface.
+    #[cfg(target_os = "android")]
+    pub fn attach_vpn(&mut self, fd: i32) -> Result<()> {
+        self.tun = true;
+        self.fd = Some(fd);
+        let applied = self.start();
+        if applied.is_err() {
+            self.detach_vpn()?;
+        }
+        applied
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn set_tun(&mut self, enabled: bool, fd: Option<i32>) -> Result<()> {
         let previous = (self.tun, self.fd);
         let was_running = self.running();
