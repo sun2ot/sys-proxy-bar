@@ -518,7 +518,15 @@ impl Engine {
 
     pub fn execute_native(shared: &Shared, command: &str, params: Value) -> Result<Value> {
         if !Self::is_deferred_native(command, &params) {
-            return shared_lock(shared)?.native_command(command, params);
+            let mut engine = shared_lock(shared)?;
+            ensure!(
+                !engine
+                    .deferred_closed
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    || matches!(command, "state" | "health"),
+                "客户端正在退出"
+            );
+            return engine.native_command(command, params);
         }
         let gate = {
             let engine = shared_lock(shared)?;

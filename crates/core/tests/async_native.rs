@@ -187,6 +187,12 @@ fn pending_refresh_rejects_stale_revision_and_close_prevents_any_late_commit() -
     assert!(run(
         &shared,
         "profile-create",
+        json!({"source":"local","name":"Closed local","yaml":"mode: rule"})
+    )
+    .is_err());
+    assert!(run(
+        &shared,
+        "profile-create",
         json!({"source":"subscription","name":"Closed","url":"http://127.0.0.1:1"})
     )
     .is_err());

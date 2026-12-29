@@ -158,6 +158,7 @@ fn probe(agent: &ureq::Agent, source: Source, route: &str) -> Result<Value> {
     parse(source, &body, route)
 }
 
+#[cfg(test)]
 fn lookup(proxy_port: Option<u16>) -> Result<Value> {
     lookup_fenced(proxy_port, None)
 }
@@ -215,15 +216,16 @@ pub(super) fn lookup_fenced(proxy_port: Option<u16>, fence: Option<&RouteFence>)
 
 impl Engine {
     pub(super) fn exit_ip(&mut self, allow_direct: bool) -> Result<Value> {
+        let fence = self.route_fence();
         if self.running() {
-            let info = lookup(Some(self.port))?;
+            let info = lookup_fenced(Some(self.port), Some(&fence))?;
             ensure!(self.running(), "代理已停止，请重新查询");
             return Ok(info);
         }
         // A stopped or crashed core must not expose the device address when
         // the caller still intends to use VPN/TUN or a local proxy.
         ensure!(allow_direct && !self.tun, "代理未运行，未进行直连出口查询");
-        lookup(None)
+        lookup_fenced(None, Some(&fence))
     }
 }
 
