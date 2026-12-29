@@ -57,6 +57,7 @@ pub struct Engine {
     pub dir: PathBuf,
     binary: PathBuf,
     profiles: Profiles,
+    proxy_from_yaml: bool,
     ports: Ports,
     settings_port: u16,
     settings_listener: Option<TcpListener>,
@@ -68,6 +69,7 @@ pub struct Engine {
     #[cfg(any(windows, target_os = "linux"))]
     proxy_changed: Option<Box<dyn Fn(u16) -> Result<()> + Send>>,
     secret: String,
+    controller_agent: ureq::Agent,
     child: Option<Child>,
     preview: bool,
     preview_error: Option<String>,
@@ -163,6 +165,7 @@ impl Engine {
             dir,
             binary,
             profiles,
+            proxy_from_yaml: proxy.is_some(),
             ports,
             settings_port,
             settings_listener: Some(settings_listener),
@@ -174,6 +177,10 @@ impl Engine {
             #[cfg(any(windows, target_os = "linux"))]
             proxy_changed: None,
             secret: Uuid::new_v4().simple().to_string(),
+            controller_agent: ureq::AgentBuilder::new()
+                .try_proxy_from_env(false)
+                .redirects(0)
+                .build(),
             child: None,
             preview: false,
             preview_error: None,
@@ -256,12 +263,13 @@ impl Engine {
     }
 
     fn api(&self, method: &str, route: &str) -> ureq::Request {
-        ureq::request(
-            method,
-            &format!("http://127.0.0.1:{}{route}", self.controller),
-        )
-        .set("Authorization", &format!("Bearer {}", self.secret))
-        .timeout(Duration::from_secs(3))
+        self.controller_agent
+            .request(
+                method,
+                &format!("http://127.0.0.1:{}{route}", self.controller),
+            )
+            .set("Authorization", &format!("Bearer {}", self.secret))
+            .timeout(Duration::from_secs(3))
     }
 
     fn active_yaml(&self) -> &str {
@@ -610,6 +618,14 @@ impl Engine {
     }
     fn save_profiles(&mut self, next: Profiles) -> Result<()> {
         atomic_write(&self.dir.join("profiles.json"), &serde_json::to_vec(&next)?)?;
+        if self.profiles.active.as_ref().map(|item| item.revision)
+            != next.active.as_ref().map(|item| item.revision)
+        {
+            self.proxy_from_yaml = next
+                .active
+                .as_ref()
+                .is_some_and(|item| config::mixed_port(&item.yaml).ok().flatten().is_some());
+        }
         self.profiles = next;
         Ok(())
     }
@@ -691,7 +707,7 @@ impl Engine {
     }
     fn status(&mut self) -> Value {
         json!({"running":self.running(), "tun":self.tun_active(), "port":self.port, "panel":self.panel(),
-            "profiles":self.profiles.summary(), "proxyFromYaml":config::mixed_port(self.active_yaml()).ok().flatten().is_some(),
+            "profiles":self.profiles.summary(), "proxyFromYaml":self.proxy_from_yaml,
             "ports":self.ports, "settingsPort":self.settings_port, "controllerPort":self.controller,
             "startError":self.start_error,
             "windows":cfg!(windows), "desktop":cfg!(any(windows, target_os = "linux"))})
@@ -775,5 +791,72 @@ fn reserve_port(name: &str, port: Option<u16>, excluded: &[Option<u16>]) -> Resu
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod controller_tests {
+    use super::*;
+
+    #[test]
+    fn authenticated_controller_bypasses_environment_proxy_and_disables_redirects() -> Result<()> {
+        // Environment variables are isolated in a subprocess, not changed in
+        // the parallel test runner. Both the controller and proxy are local.
+        const CHILD_DIR: &str = "RELAY_TEST_CONTROLLER_CHILD_DIR";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let engine = Engine::open(dir.into(), "unused".into())?;
+            let response = engine.api("GET", "/configs").call()?;
+            assert_eq!(response.status(), 302);
+            return Ok(());
+        }
+        let data = tempfile::tempdir()?;
+        let controller = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let sink = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let redirect = format!("http://{}/redirect", sink.server_addr());
+        let proxy = format!("http://{}", sink.server_addr());
+        let controller_port = controller.server_addr().to_ip().unwrap().port();
+        fs::write(
+            data.path().join("ports.json"),
+            serde_json::to_vec(&json!({"settings":null,"controller":controller_port}))?,
+        )?;
+        let server = thread::spawn(move || {
+            let request = controller
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .expect("request should reach the local controller");
+            assert_eq!(request.url(), "/configs");
+            assert!(request
+                .headers()
+                .iter()
+                .any(|header| header.field.equiv("Authorization")
+                    && header.value.as_str().starts_with("Bearer ")));
+            request
+                .respond(
+                    tiny_http::Response::empty(302)
+                        .with_header(tiny_http::Header::from_bytes("Location", redirect).unwrap()),
+                )
+                .unwrap();
+        });
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "controller_tests::authenticated_controller_bypasses_environment_proxy_and_disables_redirects"])
+            .env(CHILD_DIR, data.path())
+            .env("HTTP_PROXY", &proxy)
+            .env("http_proxy", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .env("all_proxy", &proxy)
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .output()?;
+        server.join().unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        assert!(
+            sink.try_recv().unwrap().is_none(),
+            "neither proxy nor redirect should be contacted"
+        );
+        Ok(())
     }
 }

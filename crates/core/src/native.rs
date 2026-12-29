@@ -127,6 +127,46 @@ fn provider_index(
     index
 }
 
+fn ordered_groups<'a>(
+    all: &'a serde_json::Map<String, Value>,
+    default_provider: &'a Value,
+    mode: &Value,
+) -> Vec<(&'a str, &'a Value)> {
+    // Mihomo’s reserved compatible provider preserves the YAML group order.
+    // Preserve that order without doing quadratic searches for existing names.
+    let mut seen = BTreeSet::new();
+    let mut order = default_provider["proxies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| node["name"].as_str())
+        .filter(|name| seen.insert(*name))
+        .filter_map(|name| all.get_key_value(name))
+        .filter(|(_, group)| group["all"].is_array())
+        .collect::<Vec<_>>();
+    for (name, group) in all {
+        if group["all"].is_array() && seen.insert(name) {
+            order.push((name, group));
+        }
+    }
+    order
+        .into_iter()
+        .filter(|(name, group)| {
+            mode != "direct"
+                && (mode != "global" || *name == "GLOBAL")
+                && (mode != "rule" || (*name != "GLOBAL" && group["hidden"] != true))
+        })
+        .map(|(name, group)| (name.as_str(), group))
+        .collect()
+}
+
+fn group_summaries<'a>(groups: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Vec<Value> {
+    groups
+        .into_iter()
+        .map(|(name, group)| json!({"name":name,"now":group["now"],"hidden":group["hidden"]}))
+        .collect()
+}
+
 fn groups(proxies: &Value, providers: &Value, mode: &Value, yaml: &str) -> Result<Vec<Value>> {
     let all = proxies["proxies"].as_object().context("无法读取策略组")?;
     if mode == "direct" {
@@ -142,29 +182,7 @@ fn groups(proxies: &Value, providers: &Value, mode: &Value, yaml: &str) -> Resul
         .then(|| serde_yaml::from_str(yaml).ok())
         .flatten();
     let mut result = Vec::new();
-    // Mihomo's reserved compatible provider preserves the YAML group order,
-    // even if a custom GLOBAL selector does not contain every named group.
-    let mut order = providers["providers"]["default"]["proxies"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|node| node["name"].as_str())
-        .filter(|name| all.get(*name).is_some_and(|group| group["all"].is_array()))
-        .collect::<Vec<_>>();
-    for (name, group) in all {
-        if group["all"].is_array() && !order.contains(&name.as_str()) {
-            order.push(name);
-        }
-    }
-    for name in order {
-        let Some(group) = all.get(name) else {
-            continue;
-        };
-        if mode == "global" && name != "GLOBAL"
-            || mode == "rule" && (name == "GLOBAL" || group["hidden"] == true)
-        {
-            continue;
-        }
+    for (name, group) in ordered_groups(all, &providers["providers"]["default"], mode) {
         let Some(members) = group["all"].as_array() else {
             continue;
         };
@@ -203,6 +221,45 @@ fn groups(proxies: &Value, providers: &Value, mode: &Value, yaml: &str) -> Resul
         }));
     }
     Ok(result)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuntimeScope {
+    Full,
+    Summary,
+    Proxies,
+    Connections,
+    Logs,
+    Rules,
+    Status,
+}
+
+impl RuntimeScope {
+    fn parse(params: &Value) -> Result<Self> {
+        Ok(match params.get("scope") {
+            None => Self::Full,
+            Some(scope) => match scope.as_str() {
+                Some("summary") => Self::Summary,
+                Some("proxies") => Self::Proxies,
+                Some("connections") => Self::Connections,
+                Some("logs") => Self::Logs,
+                Some("rules") => Self::Rules,
+                Some("status") => Self::Status,
+                _ => anyhow::bail!("未知运行状态范围"),
+            },
+        })
+    }
+
+    fn needs_proxy_groups(self) -> bool {
+        matches!(self, Self::Full | Self::Summary | Self::Proxies)
+    }
+
+    fn includes_connections(self) -> bool {
+        matches!(
+            self,
+            Self::Full | Self::Summary | Self::Proxies | Self::Connections | Self::Logs
+        )
+    }
 }
 
 impl Engine {
@@ -297,62 +354,106 @@ impl Engine {
     }
 
     fn native_runtime(&mut self) -> Result<Value> {
-        let logs = self.runtime_logs()?;
-        if !self.running() {
+        self.runtime_for(RuntimeScope::Full)
+    }
+
+    fn runtime_for(&mut self, scope: RuntimeScope) -> Result<Value> {
+        let running = self.running();
+        if !running {
             self.traffic_sample = None;
-            if self.configured() && self.preview_error.is_none() {
+            if (scope.needs_proxy_groups() || scope == RuntimeScope::Rules)
+                && self.configured()
+                && self.preview_error.is_none()
+            {
                 if let Err(error) = self.ensure_preview() {
                     self.preview_error = Some(format!("{error:#}"));
                 }
             }
-            let (proxies, mode, rules, version, memory) = if self.preview && self.core_alive() {
-                let configs = self.core_json("/configs")?;
-                (
-                    groups(
-                        &self.core_json("/proxies")?,
-                        &self.core_json("/providers/proxies")?,
-                        &configs["mode"],
-                        self.active_yaml(),
-                    )?,
-                    configs["mode"].clone(),
-                    self.core_json("/rules")?["rules"].clone(),
-                    self.core_json("/version")?["version"].clone(),
-                    self.core_memory(),
-                )
+        }
+        let ready = running || (self.preview && self.core_alive());
+        let mode = if ready {
+            self.core_json("/configs")?["mode"].clone()
+        } else {
+            json!(self.mode_override.as_deref().unwrap_or("rule"))
+        };
+        let version = if ready {
+            self.core_json("/version")?["version"].clone()
+        } else {
+            Value::Null
+        };
+        let mut runtime = json!({
+            "mode":mode,"version":version,"memory":ready.then(|| self.core_memory()).flatten(),
+            "uptimeSeconds":self.started_at.filter(|_| running).map(|start|start.elapsed().as_secs()),
+            "proxyError":self.preview_error,
+        });
+        if scope.includes_connections() {
+            let (connections, traffic) = if running {
+                let data = self.core_json("/connections")?;
+                let traffic = self.traffic(&data)?;
+                (data, traffic)
             } else {
                 (
-                    Vec::new(),
-                    json!(self.mode_override.as_deref().unwrap_or("rule")),
-                    json!([]),
-                    Value::Null,
-                    None,
+                    json!({"connections":[]}),
+                    json!({"up":null,"down":null,"uploadTotal":null,"downloadTotal":null}),
                 )
             };
-            return Ok(
-                json!({"proxies":proxies,"connections":[],"rules":rules,"logs":logs,
-                "traffic":{"up":null,"down":null,"uploadTotal":null,"downloadTotal":null},
-                "mode":mode,"version":version,"uptimeSeconds":null,"memory":memory,
-                "proxyError":self.preview_error}),
-            );
+            let mut connections = connections;
+            let list = connections["connections"].take();
+            let count = list.as_array().map_or(0, Vec::len);
+            // Move the actual connection list rather than clone every element.
+            runtime["connections"] = if list.is_array() { list } else { json!([]) };
+            runtime["connectionCount"] = json!(count);
+            runtime["traffic"] = traffic;
         }
-        let proxies = self.core_json("/proxies")?;
-        let providers = self.core_json("/providers/proxies")?;
-        let configs = self.core_json("/configs")?;
-        let connections = self.core_json("/connections")?;
-        let rules = self.core_json("/rules")?;
-        let version = self.core_json("/version")?;
-        let traffic = self.traffic(&connections)?;
-        Ok(json!({
-            "proxies":groups(&proxies,&providers,&configs["mode"], self.active_yaml())?,
-            "connections":connections["connections"].as_array().cloned().unwrap_or_default(),
-            "traffic":traffic, "mode":configs["mode"], "rules": rules["rules"],
-            "logs":logs,"version":version["version"],"memory":self.core_memory(),
-            "uptimeSeconds": self.started_at.map(|start|start.elapsed().as_secs()),
-        }))
+        if scope.needs_proxy_groups() {
+            if ready && mode != "direct" {
+                let proxies = self.core_json("/proxies")?;
+                if scope == RuntimeScope::Summary {
+                    // Only the compatible provider is needed to preserve group order;
+                    // downloading every provider would materialize thousands of nodes.
+                    let default = self.core_json("/providers/proxies/default")?;
+                    let all = proxies["proxies"].as_object().context("无法读取策略组")?;
+                    runtime["groupSummaries"] =
+                        Value::Array(group_summaries(ordered_groups(all, &default, &mode)));
+                } else {
+                    let providers = self.core_json("/providers/proxies")?;
+                    let groups = groups(&proxies, &providers, &mode, self.active_yaml())?;
+                    runtime["groupSummaries"] =
+                        Value::Array(group_summaries(groups.iter().filter_map(|group| {
+                            group["name"].as_str().map(|name| (name, group))
+                        })));
+                    runtime["proxies"] = Value::Array(groups);
+                }
+            } else {
+                runtime["groupSummaries"] = json!([]);
+                if scope != RuntimeScope::Summary {
+                    runtime["proxies"] = json!([]);
+                }
+            }
+        }
+        if matches!(scope, RuntimeScope::Full | RuntimeScope::Rules) {
+            runtime["rules"] = if ready {
+                self.core_json("/rules")?["rules"].take()
+            } else {
+                json!([])
+            };
+        }
+        if matches!(scope, RuntimeScope::Full | RuntimeScope::Logs) {
+            runtime["logs"] = Value::Array(self.runtime_logs()?);
+        }
+        Ok(runtime)
     }
 
     fn native_snapshot(&mut self) -> Result<Value> {
-        Ok(json!({"status":self.status(),"runtime":self.native_runtime()?}))
+        self.snapshot_for(RuntimeScope::Full)
+    }
+
+    fn snapshot_for(&mut self, scope: RuntimeScope) -> Result<Value> {
+        let mut status = self.status();
+        status.as_object_mut().unwrap().remove("panel");
+        let mut snapshot = json!({"status":status});
+        snapshot["runtime"] = self.runtime_for(scope)?;
+        Ok(snapshot)
     }
 
     /// Commands shared by the in-process native host and authenticated loopback UI.
@@ -385,8 +486,8 @@ impl Engine {
             "geo-read" => return self.geo_read(),
             "geo-update" => return self.geo_update(params.get("id").and_then(Value::as_str)),
             "exit-ip" => return self.exit_ip(params["allowDirect"].as_bool().unwrap_or(false)),
-            "snapshot" => return self.native_snapshot(),
-            "runtime" => return self.native_runtime(),
+            "snapshot" => return self.snapshot_for(RuntimeScope::parse(&params)?),
+            "runtime" => return self.runtime_for(RuntimeScope::parse(&params)?),
             "proxy-prepare" => {
                 self.preview_error = None;
                 self.ensure_preview()?;
@@ -406,7 +507,13 @@ impl Engine {
             "state" | "health" | "profile-create" | "profile-read" | "profile-save"
             | "profile-activate" | "profile-delete" | "profile-refresh" | "profile-meta-save"
             | "profile-tool-read" | "profile-tool-save" | "profile-reorder" => {
-                return self.action(command, params);
+                let mut result = self.action(command, params)?;
+                // Legacy browser settings use the panel URL, but the native
+                // host never needs the controller bearer token.
+                if let Some(result) = result.as_object_mut() {
+                    result.remove("panel");
+                }
+                return Ok(result);
             }
             _ => (),
         }
