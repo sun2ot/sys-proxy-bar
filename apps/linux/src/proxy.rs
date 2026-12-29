@@ -21,6 +21,7 @@ const KDE_KEYS: [&str; 8] = [
     "NoProxyFor",
     "ReversedException",
 ];
+const GNOME_HOST_PORT_SCHEMAS: [&str; 3] = [".https", ".ftp", ".socks"];
 const GNOME_KEYS: [(&str, &str); 13] = [
     ("", "mode"),
     ("", "ignore-hosts"),
@@ -80,8 +81,11 @@ impl Settings {
                 ))
             })
             .collect::<Result<_>>()?;
-        let gnome = GNOME_KEYS
+        // Batch only the schemas with host and port. The HTTP and parent
+        // recursive queries also expose unrelated proxy authentication keys.
+        let mut gnome = GNOME_KEYS
             .into_iter()
+            .filter(|(suffix, _)| !GNOME_HOST_PORT_SCHEMAS.contains(suffix))
             .map(|(suffix, key)| {
                 let schema = format!("org.gnome.system.proxy{suffix}");
                 Ok((
@@ -89,7 +93,19 @@ impl Settings {
                     run("gsettings", &["get", &schema, key])?,
                 ))
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        for suffix in GNOME_HOST_PORT_SCHEMAS {
+            let schema = format!("org.gnome.system.proxy{suffix}");
+            let output = run("gsettings", &["list-recursively", &schema])?;
+            for key in ["host", "port"] {
+                let prefix = format!("{schema} {key} ");
+                let value = output
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&prefix))
+                    .with_context(|| format!("缺少 GSettings 配置：{schema}/{key}"))?;
+                gnome.insert(format!("{suffix}/{key}"), value.to_owned());
+            }
+        }
         Ok(Self { kde, gnome })
     }
 
@@ -359,6 +375,36 @@ mod tests {
             applied.with_network(17890, &no_bypass, None).gnome["/ignore-hosts"],
             "@as []"
         );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated KDE configuration and GSettings keyfile"]
+    fn gnome_batches_preserve_original_gvariant_values() -> Result<()> {
+        ensure!(
+            std::env::var("GSETTINGS_BACKEND").as_deref() == Ok("keyfile"),
+            "请使用隔离的 keyfile 后端"
+        );
+        let config = std::env::var("XDG_CONFIG_HOME")?;
+        ensure!(
+            Path::new(&config).join("relay-proxy-test").is_file(),
+            "请使用专用临时配置目录"
+        );
+        for (index, suffix) in GNOME_HOST_PORT_SCHEMAS.into_iter().enumerate() {
+            let schema = format!("org.gnome.system.proxy{suffix}");
+            let value = ["'host with spaces'", r#"'host\"test\n代理'"#, "''"][index];
+            run("gsettings", &["set", &schema, "host", value])?;
+            run("gsettings", &["set", &schema, "port", "32567"])?;
+        }
+        let observed = Settings::read()?.gnome;
+        assert_eq!(observed.len(), GNOME_KEYS.len());
+        for (suffix, key) in GNOME_KEYS {
+            let schema = format!("org.gnome.system.proxy{suffix}");
+            assert_eq!(
+                observed[&format!("{suffix}/{key}")],
+                run("gsettings", &["get", &schema, key])?
+            );
+        }
+        Ok(())
     }
 
     #[test]
