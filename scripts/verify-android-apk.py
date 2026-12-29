@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the ARM64 APK produced by the native Android build."""
 import hashlib
+import json
 import struct
 import sys
 import zipfile
@@ -37,6 +38,8 @@ def main():
     licenses = {"assets/" + name for name in (
         "LICENSE", "nsh-LICENSE-APACHE.txt", "circle-flags-LICENSE.txt", "material-color-utilities-LICENSE.txt"
     )}
+    geo_manifest = json.loads(Path(__file__).with_name("geo-assets.json").read_text(encoding="utf-8"))
+    geo = {"assets/geo/" + asset["filename"]: asset["sha256"] for asset in geo_manifest["assets"]}
     with zipfile.ZipFile(apk_path) as apk:
         bad = apk.testzip()
         if bad is not None:
@@ -55,9 +58,15 @@ def main():
         for name, path in assets.items():
             if apk.read(name) != path.read_bytes():
                 raise ValueError(f"APK NSH asset mismatch: {name}")
+        if {name for name in files if name.startswith("assets/geo/")} != set(geo):
+            raise ValueError("APK GEO asset list differs from pinned manifest")
+        for name, digest in geo.items():
+            with apk.open(name) as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != digest:
+                    raise ValueError(f"APK GEO asset digest mismatch: {name}")
         for name in sorted(native):
             verify_arm64_elf(apk.read(name), name)
-        print(f"Verified APK CRC, {len(native)} ARM64 ELF files with 16 KiB alignment, {len(assets)} tested NSH files and required licenses")
+        print(f"Verified APK CRC, {len(native)} ARM64 ELF files with 16 KiB alignment, {len(assets)} tested NSH files, {len(geo)} verified GEO resources and required licenses")
 
 
 if __name__ == "__main__":

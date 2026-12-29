@@ -151,6 +151,9 @@ public final class Tunnel extends VpnService {
     Builder vpn = new Builder()
         .setSession("Relay")
         .setBlocking(false)
+        // Inherit the underlying network's meteredness instead of forcing VPN
+        // traffic to be metered on Android 10+ (including background Wi-Fi).
+        .setMetered(false)
         .setConfigureIntent(openHome());
     network.apply(vpn);
     policy.apply(vpn, installed);

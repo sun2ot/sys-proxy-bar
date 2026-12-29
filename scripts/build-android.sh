@@ -40,6 +40,22 @@ get_asset() {
 get_asset "mihomo-$revision.zip" a6ea60e8783b6c5206644317a366255b322788160d5ed969bb6cc832c921d459 "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
 get_asset "nsh-embed-android-$nsh_version.zip" 9102f125ad1effbe613f8ba07bb566d066819c179c7f1775907211337ca4e2c8 "https://github.com/longbridge/nsh/releases/download/$nsh_version/nsh-embed-android.zip"
 
+# Ship the same pinned Geo databases as the desktop installers, including on
+# fresh installations that cannot download them before their VPN is usable.
+geo_manifest=$(python3 - "$root/scripts/geo-assets.json" <<'PYGEO'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+for asset in manifest["assets"]:
+    print(asset["remote"], asset["filename"], asset["sha256"],
+          f"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/{manifest['revision']}/{asset['remote']}")
+PYGEO
+)
+mkdir -p "$components/assets/geo"
+while read -r remote filename digest url; do
+    get_asset "$remote" "$digest" "$url"
+    cp "$cache/$remote" "$components/assets/geo/$filename"
+done <<< "$geo_manifest"
+
 rm -f "$components/assets/dashboard.zip" "$components/assets/zashboard-LICENSE.txt"
 cp LICENSE notices/nsh-LICENSE-APACHE.txt notices/circle-flags-LICENSE.txt notices/material-color-utilities-LICENSE.txt "$components/assets/"
 unzip -p "$cache/nsh-embed-android-$nsh_version.zip" nsh-embed-android/nsh.aar > "$components/nsh/nsh.aar"

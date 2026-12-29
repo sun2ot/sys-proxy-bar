@@ -52,6 +52,7 @@ final class Client {
     File dir = context.getFilesDir();
     saveSystemDns(context, dir);
     if (!initialized) {
+      GeoResources.install(dir, name -> context.getAssets().open("geo/" + name));
       File binary = new File(context.getApplicationInfo().nativeLibraryDir, "libmihomo.so");
       command(dir.getAbsolutePath(), binary.getAbsolutePath(), 0, -1);
       initialized = true;

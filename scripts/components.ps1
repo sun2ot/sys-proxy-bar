@@ -14,6 +14,13 @@ function Get-Asset($repo, $tag, $name, $digest, $url = "https://github.com/$repo
     return $file
 }
 $tag = 'v1.19.36'
+$geoManifest = Get-Content -Raw "$PSScriptRoot/geo-assets.json" | ConvertFrom-Json
+$geoOutput = if ($Platform -eq 'android') { "$out/assets/geo" } else { "$out/geo" }
+$geo = New-Item -ItemType Directory -Force $geoOutput
+foreach ($asset in $geoManifest.assets) {
+    $source = Get-Asset 'MetaCubeX/meta-rules-dat' $geoManifest.revision $asset.remote $asset.sha256 "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$($geoManifest.revision)/$($asset.remote)"
+    Copy-Item $source "$geo/$($asset.filename)" -Force
+}
 if ($Platform -eq 'android') {
     $assets = New-Item -ItemType Directory -Force "$out/assets"
     Remove-Item "$assets/dashboard.zip","$assets/zashboard-LICENSE.txt" -ErrorAction SilentlyContinue
@@ -62,18 +69,6 @@ if ($Platform -eq 'android') {
         if ($process.ExitCode) { throw "Mihomo build failed for $abi" }
     }
     return
-}
-$geoRevision = '041e1cb664ed8df4f91f9c329d07face2565a1ec'
-$geoAssets = @(
-    @{ Name = 'geoip.dat'; Packaged = 'GeoIP.dat'; Digest = 'ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc' },
-    @{ Name = 'geosite.dat'; Packaged = 'GeoSite.dat'; Digest = '7c52dd8f1085a863529743896badb8a034b37b28f66f783dd62215b1f5c514e8' },
-    @{ Name = 'country.mmdb'; Packaged = 'Country.mmdb'; Digest = 'fded1433834a974a398e7c8f2841246df152badbbb69264e4c14b24b98a63a66' },
-    @{ Name = 'GeoLite2-ASN.mmdb'; Packaged = 'GeoLite2-ASN.mmdb'; Digest = '397f7c0549849a70463779c0710aa17c098ab705d98d0231f97e4cf4127a88c8' }
-)
-$geo = New-Item -ItemType Directory -Force "$out/geo"
-foreach ($asset in $geoAssets) {
-    $source = Get-Asset 'MetaCubeX/meta-rules-dat' $geoRevision $asset.Name $asset.Digest "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$geoRevision/$($asset.Name)"
-    Copy-Item $source "$geo/$($asset.Packaged)" -Force
 }
 if ($Platform -eq 'linux') {
     $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" 'fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69'

@@ -125,7 +125,7 @@ jobs:
             target
             apps/desktop-ui/target
             build/downloads
-          key: windows-2022-msvc-rust-1.101.0-nsh-0.11.1-features-windows-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1') }}
+          key: windows-2022-msvc-rust-1.101.0-nsh-0.11.1-features-windows-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1','scripts/geo-assets.json') }}
           restore-keys: |
             windows-2022-msvc-rust-1.101.0-nsh-0.11.1-features-windows-
       - name: Build actual setup
@@ -235,9 +235,9 @@ jobs:
             apps/desktop-ui/target
             build/linux-target
             build/downloads
-          key: relay-linux-ubuntu24-rust1.101-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1') }}-${{ github.sha }}
+          key: relay-linux-ubuntu24-rust1.101-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1','scripts/geo-assets.json') }}-${{ github.sha }}
           restore-keys: |
-            relay-linux-ubuntu24-rust1.101-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1') }}-
+            relay-linux-ubuntu24-rust1.101-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1','scripts/geo-assets.json') }}-
             relay-linux-ubuntu24-rust1.101-
       - name: Build Linux-only Rust features and actual Debian installer
         run: |
@@ -394,9 +394,9 @@ jobs:
             target
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: relay-android-rust1.101-go1.26.12-ndk27d-${{ hashFiles('Cargo.lock','scripts/build-android.sh') }}-${{ github.sha }}
+          key: relay-android-rust1.101-go1.26.12-ndk27d-${{ hashFiles('Cargo.lock','scripts/build-android.sh','scripts/geo-assets.json') }}-${{ github.sha }}
           restore-keys: |
-            relay-android-rust1.101-go1.26.12-ndk27d-${{ hashFiles('Cargo.lock','scripts/build-android.sh') }}-
+            relay-android-rust1.101-go1.26.12-ndk27d-${{ hashFiles('Cargo.lock','scripts/build-android.sh','scripts/geo-assets.json') }}-
             relay-android-rust1.101-go1.26.12-ndk27d-
       - name: Verify Android-only features and build x86_64 JNI
         run: |

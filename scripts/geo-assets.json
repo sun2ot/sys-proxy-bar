@@ -1,0 +1,25 @@
+{
+  "revision": "041e1cb664ed8df4f91f9c329d07face2565a1ec",
+  "assets": [
+    {
+      "remote": "geoip.dat",
+      "filename": "GeoIP.dat",
+      "sha256": "ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc"
+    },
+    {
+      "remote": "geosite.dat",
+      "filename": "GeoSite.dat",
+      "sha256": "7c52dd8f1085a863529743896badb8a034b37b28f66f783dd62215b1f5c514e8"
+    },
+    {
+      "remote": "country.mmdb",
+      "filename": "Country.mmdb",
+      "sha256": "fded1433834a974a398e7c8f2841246df152badbbb69264e4c14b24b98a63a66"
+    },
+    {
+      "remote": "GeoLite2-ASN.mmdb",
+      "filename": "GeoLite2-ASN.mmdb",
+      "sha256": "397f7c0549849a70463779c0710aa17c098ab705d98d0231f97e4cf4127a88c8"
+    }
+  ]
+}
