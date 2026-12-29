@@ -157,6 +157,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Real Mihomo controller tests failed' }
           cargo test --locked --release -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc --test snapshot_scope --test async_native -- --include-ignored --test-threads=1
           if ($LASTEXITCODE) { throw 'Real Mihomo snapshot/async tests failed' }
+          cargo test --locked --release -p relay-core --no-default-features --features windows,legacy-web --target x86_64-pc-windows-msvc --test runtime --no-run
+          if ($LASTEXITCODE) { throw 'Legacy compatibility compile failed' }
           cargo test --locked --release -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'Launcher tests failed' }
           cargo test --locked --release -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc wininet_request_and_restore -- --ignored
