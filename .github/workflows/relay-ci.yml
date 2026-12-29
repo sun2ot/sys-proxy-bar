@@ -362,15 +362,30 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
           rustup target add aarch64-linux-android x86_64-linux-android
-          sdkmanager --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.1'
-          curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -o "$RUNNER_TEMP/relay-ndk.zip"
-          echo "601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9  $RUNNER_TEMP/relay-ndk.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/relay-ndk.zip" -d "$RUNNER_TEMP"
-          mkdir -p "$ANDROID_HOME/ndk"
-          # Replace only this disposable runner's pinned NDK with the verified copy.
-          rm -rf "$ANDROID_HOME/ndk/27.3.13750724"
-          mv "$RUNNER_TEMP/android-ndk-r27d" "$ANDROID_HOME/ndk/27.3.13750724"
-          rm "$RUNNER_TEMP/relay-ndk.zip"
+          # Provision a complete, checksum-verified SDK independent of the runner image.
+          export ANDROID_HOME="$RUNNER_TEMP/relay-android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          stage=$(mktemp -d "$RUNNER_TEMP/relay-sdk-XXXXXX")
+          mkdir -p "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/platform-35_r02.zip -o "$stage/platform.zip"
+          echo "0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0  $stage/platform.zip" | sha256sum -c -
+          unzip -q "$stage/platform.zip" -d "$ANDROID_HOME/platforms"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/build-tools_r35.0.1_linux.zip -o "$stage/build-tools.zip"
+          echo "5993499f3229a021b89f87088c57242aeefaa62316bf3d69da7de40bfd5350f1  $stage/build-tools.zip" | sha256sum -c -
+          unzip -q "$stage/build-tools.zip" -d "$stage"
+          mv "$stage/android-15" "$ANDROID_HOME/build-tools/35.0.1"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -o "$stage/ndk.zip"
+          echo "601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9  $stage/ndk.zip" | sha256sum -c -
+          unzip -q "$stage/ndk.zip" -d "$stage"
+          mv "$stage/android-ndk-r27d" "$ANDROID_HOME/ndk/27.3.13750724"
+          rm -rf "$stage"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          for tool in aapt2 d8 apksigner zipalign; do test -x "$ANDROID_HOME/build-tools/35.0.1/$tool"; done
+          grep -F 'Pkg.Revision=35.0.1' "$ANDROID_HOME/build-tools/35.0.1/source.properties"
+          grep -F 'Pkg.Revision = 27.3.13750724' "$ANDROID_HOME/ndk/27.3.13750724/source.properties"
+          test -x "$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
