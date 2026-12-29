@@ -75,7 +75,7 @@ scripts/           构建、安装包及平台验证
 
 ## 从源码构建
 
-需要 Rust 1.97+、Native Shell **0.11.1**。构建脚本下载并校验固定版本的上游组件，平台按照各自 Cargo feature 与 target 编译。
+统一流水线使用 Rust **1.101.0**、Native Shell **0.11.1**、Mihomo **1.19.36**。构建脚本下载并校验固定版本的上游组件，平台按照各自 Cargo feature 与 target 编译。
 
 ```sh
 nsh check ui
@@ -108,7 +108,7 @@ rustup target add x86_64-unknown-linux-gnu
 
 ### Android
 
-需要 JDK 17、Go 1.26、Android SDK Platform 35 / Build Tools 35.0.0、NDK 27.2.12479018；Linux 还需 Python 3、curl 和 unzip。设置 `JAVA_HOME`、`ANDROID_HOME`。
+需要 JDK 17、Go 1.26.12、Android SDK Platform 35 / Build Tools 35.0.1、NDK r27d（27.3.13750724）；Linux 还需 Python 3、curl 和 unzip。设置 `JAVA_HOME`、`ANDROID_HOME`。
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -127,6 +127,8 @@ Windows 宿主也可运行 `./scripts/build-android.ps1`。内测构建需指定
 | Linux | `linux` | `x86_64-unknown-linux-gnu` |
 | Android | `android` | `aarch64-linux-android` / `x86_64-linux-android` |
 
+Linux 使用 NSH 原生 GTK4 渲染、KDE/GSettings 系统代理与 SNI 托盘。普通安装不需要浏览器运行时、构建工具或完整 Plasma 测试组件。详细运行依赖和版本审计见 [工程审计](docs/ENGINEERING.md)。
+
 真实 Mihomo 验证（在对应平台使用已校验核心）：
 
 ```sh
@@ -135,8 +137,10 @@ cargo test -p relay-core --no-default-features --features linux --target x86_64-
 
 ```powershell
 ./scripts/components.ps1 windows
-cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc real_subscription_panel_and_proxy_rollback -- --ignored
+cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc native_commands_use_real_mihomo -- --ignored
 ```
+
+旧网页设置、S3/WebDAV 同步及 zashboard 仅用于明确启用的 `legacy-web` 兼容测试，不包含在当前发行包。对应历史测试可先运行 `./scripts/components.ps1 windows -LegacyWeb`，再使用 `--features windows,legacy-web`；Linux PAC 服务仍为正式功能。
 
 Windows 的 `wininet_request_and_restore` 忽略测试会短暂切换当前用户系统代理，须在独立测试环境执行后确认恢复。统一 CI 在 pull request、main 更新、手动运行时检查 NSH 与 Rust 平台 feature，生成 Windows x64 安装程序、Kubuntu amd64 DEB 及 Android ARM64 测试 APK，并验证实际包内容。桌面原生安装包通过以下回归：`scripts/test-windows-launch.ps1` 和 `scripts/test-linux-launch.sh` 验证实际安装的应用、窗口与生命周期，不在日常代理会话执行。
 

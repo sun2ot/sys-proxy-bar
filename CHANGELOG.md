@@ -8,6 +8,9 @@
 - Android 动态分应用名单按实际 UID 应用，处理应用安装/重装与卸载、失效旧 VPN 接口回滚、空白名单和未应用名单提示。
 - 加固回环控制器与运行配置边界，禁止环境代理、重定向、原生状态密钥泄露、非受管监听/TUN 和 provider 覆盖自有文件；完善本地数据权限、Linux 提权路径校验和 Windows 核心下载限制。Geo 数据改用 64 KiB 流式校验及原子暂存回滚；修复可变下载源与固定摘要不一致。更新 `serde_json` 1.0.157、`zbus`/`zbus_macros` 5.19.1，修复已知 JSON 解析拒绝服务与 D-Bus 断连安全公告。
 - 统一 Rust feature 与 NSH 检查、真实核心回归及三平台原生安装包 CI；Android 0.2.14+18，CI 测试 APK 使用独立 `net.relay.client.ci` 与临时签名，不覆盖已有 Beta。
+- 订阅、Geo、测速及代理出口探测改为有界后台工作，释放核心锁；桌面多路 IPC 与 Android 分离 IO/路由队列可使页面状态查询不被慢任务占用，保留取消、修订校验、路由一致性和失败回滚。
+- Mihomo 更新至 1.19.36，Android Go 1.26.12、NDK r27d、Build Tools 35.0.1，固定最新稳定 CI 组件；Linux 更新 ksni 0.4/zbus 6/signal-hook 0.4，移除早期 fs2 和不再维护的 YAML 解析依赖，修复 YAML 合并键绕过。
+- 清理 Linux 冗余依赖、移除当前发行包的旧 zashboard/网页同步入口和仅供旧功能使用的依赖（保留 `legacy-web` 兼容测试及真实 PAC 服务）；统一记录原生进程内存基线。
 - 更新工程审计、性能基线、README 下载说明和长远架构改进重点。
 
 ## 0.2.13（NSH 内测）

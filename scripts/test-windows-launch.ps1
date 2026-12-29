@@ -176,9 +176,16 @@ try {
     if (Test-Path $proxySnapshot) { throw 'Exit failed to restore owned system proxy' }
     $marker = Join-Path $data 'installer-smoke-preserve-user-data.txt'
     Set-Content -LiteralPath $marker -Value 'preserved'
+    # Simulate only the retired program-directory dashboard from a prior install.
+    $legacyUi = Join-Path $install 'ui'
+    $legacyNotice = Join-Path $install 'zashboard-LICENSE.txt'
+    New-Item -ItemType Directory -Path $legacyUi | Out-Null
+    Set-Content -LiteralPath (Join-Path $legacyUi 'index.html') -Value 'old dashboard'
+    Set-Content -LiteralPath $legacyNotice -Value 'old notice'
     $installer = Run-Installer
     if ($installer.ExitCode -ne 0) { throw "Upgrade after clean exit failed: $($installer.ExitCode)" }
     if ((Get-Content -LiteralPath $marker) -ne 'preserved') { throw 'Upgrade lost user data' }
+    if ((Test-Path $legacyUi) -or (Test-Path $legacyNotice)) { throw 'Upgrade retained obsolete packaged dashboard' }
     $before = SnapshotCount
     Start-Process $shortcut
     $tray = Wait-Until 'tray after in-place upgrade' {
