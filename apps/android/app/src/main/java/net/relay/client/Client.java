@@ -8,37 +8,66 @@ import android.net.NetworkCapabilities;
 import android.util.AtomicFile;
 import java.net.InetAddress;
 import java.io.*;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class Client {
   static {
     System.loadLibrary("relay_android");
   }
 
-  static final ExecutorService worker = Executors.newSingleThreadExecutor();
-  static volatile String lastError = "";
+  // Tunnel lifecycle jobs always retain their single serialized lane. The
+  // bounded IO lanes cannot starve a disconnect or package/UID replacement.
+  static final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+      new LinkedBlockingQueue<>());
+  static final ThreadPoolExecutor io = HostTasks.bounded(2, 8);
+  static final ThreadPoolExecutor packages = HostTasks.bounded(2, 24);
+  private static final AtomicReference<String> lastError = new AtomicReference<>("");
+  private static boolean initialized;
 
   static String takeError() {
-    String error = lastError;
-    lastError = "";
-    return error;
+    return lastError.getAndSet("");
+  }
+
+  static void setError(String message) {
+    lastError.set(message == null ? "客户端操作失败" : message);
+  }
+
+  static boolean hasError() {
+    return !lastError.get().isEmpty();
   }
 
   private static native String command(String dir, String binary, int operation, int fd);
   private static native String nativeCommand(String request);
 
-  static synchronized String callNative(Context context, String request) throws IOException {
-    call(context, 0, -1);
+  static String callNative(Context context, String request) throws IOException {
+    prepare(context);
+    // Do not hold the Java monitor while the Rust shared entry performs IO.
     return nativeCommand(request);
   }
 
-  static synchronized String call(Context context, int op, int fd) throws IOException {
+  private static synchronized void prepare(Context context) throws IOException {
     File dir = context.getFilesDir();
     saveSystemDns(context, dir);
-    File binary = new File(context.getApplicationInfo().nativeLibraryDir, "libmihomo.so");
+    if (!initialized) {
+      GeoResources.install(dir, name -> context.getAssets().open("geo/" + name));
+      File binary = new File(context.getApplicationInfo().nativeLibraryDir, "libmihomo.so");
+      command(dir.getAbsolutePath(), binary.getAbsolutePath(), 0, -1);
+      initialized = true;
+    }
+  }
+
+  static String call(Context context, int op, int fd) throws IOException {
+    prepare(context);
+    File dir = context.getFilesDir(), binary = new File(context.getApplicationInfo().nativeLibraryDir, "libmihomo.so");
     return command(dir.getAbsolutePath(), binary.getAbsolutePath(), op, fd);
   }
+  static void cancelDeferred(Context context) throws IOException {
+    call(context, 4, -1);
+  }
+
   private static String lastSystemDns;
 
   private static void saveSystemDns(Context context, File dir) {

@@ -41,7 +41,7 @@ test("about shows the shipped icon, app version and actual repository link",asyn
   await app.waitFor("id:about-relay-icon");
   await app.waitFor("id:about-app-version");
   expect(app.texts()).toContain("github.com/sun2ot/sys-proxy-bar");
-  expect(app.texts()).toContain("0.2.13");
+  expect(app.texts()).toContain("0.2.14");
   await app.press("id:about-github");
   expect(app.openedUrls()).toEqual(["https://github.com/sun2ot/sys-proxy-bar"]);
 });

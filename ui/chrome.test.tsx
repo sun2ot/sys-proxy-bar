@@ -36,6 +36,9 @@ test("floating chrome overlays full scroll viewport without obscuring first or l
     expect(app.layout("id:proxy-nodes")!.y+app.layout("id:proxy-nodes")!.height).toBe(760);
     await app.scroll("id:proxy-nodes",10000);
     await app.waitFor("id:proxy-delay-节点 40");
+    // The first scroll reaches the virtual list's estimated end. Once the
+    // final rows are measured, scroll to the actual end before checking it.
+    await app.scroll("id:proxy-nodes",10000);
     const delay=app.layout("id:proxy-delay-节点 40")!;
     expect(delay.y+delay.height<=nav.y).toBe(true);
   }

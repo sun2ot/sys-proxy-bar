@@ -10,6 +10,7 @@ type Sort = "default" | "name" | "time";
 type App = { packageName: string; label: string; system: boolean; internet: boolean; lastUpdateTime: number };
 type Policy = { enabled: boolean; preferredMode: Mode; allowed: string[]; excluded: string[] };
 type AccessData = Policy & { apps: App[]; permissionGranted: boolean };
+type SavedPolicy = Policy & { unavailable: string[] };
 type Filter = { sort: Sort; system: boolean; nonNetwork: boolean; selectedOnly: boolean };
 export type AccessProps = { onNotice: (text: string) => void; onSaved: () => void };
 const defaults: Filter = { sort: "default", system: false, nonNetwork: false, selectedOnly: false };
@@ -110,12 +111,14 @@ async function save(props: AccessProps) {
   if (disabled()) return false;
   working.set(true);
   try {
-    const result = await host.call("app-routing.save", policy(), { timeout: 180000 }) as Policy;
+    const result = await host.call("app-routing.save", policy(), { timeout: 180000 }) as SavedPolicy;
     const next = policyFrom(result);
     saved.set(next);
     policy.set(next);
     pin();
-    props.onNotice("已保存访问控制");
+    props.onNotice(result.unavailable.length
+      ? `已保存，${result.unavailable.length} 个未安装或不可见的应用未参与代理`
+      : "已保存访问控制");
     props.onSaved();
     return true;
   } catch (error) {

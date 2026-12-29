@@ -1,6 +1,10 @@
 #![cfg(any(windows, target_os = "linux"))]
-use anyhow::{ensure, Context, Result};
-use relay_core::{install_ui, serve, Engine};
+#[cfg(any(windows, feature = "legacy-web"))]
+use anyhow::ensure;
+use anyhow::{Context, Result};
+use relay_core::Engine;
+#[cfg(feature = "legacy-web")]
+use relay_core::{install_ui, serve};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -11,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "legacy-web")]
 fn request(url: &str, action: &str, body: Value) -> Result<Value> {
     let (base, token) = url.split_once('#').unwrap();
     match ureq::post(&format!("{base}api/{action}"))
@@ -26,6 +31,7 @@ fn request(url: &str, action: &str, body: Value) -> Result<Value> {
 #[test]
 #[cfg(windows)]
 #[ignore = "requires local S3 and WebDAV servers and the packaged Windows core"]
+#[cfg(feature = "legacy-web")]
 fn two_devices_sync_with_conflicts() -> Result<()> {
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../build/components/windows")
@@ -123,6 +129,7 @@ fn two_devices_sync_with_conflicts() -> Result<()> {
 #[test]
 #[cfg(windows)]
 #[ignore = "downloads the official releases; requires packaged Windows assets"]
+#[cfg(feature = "legacy-web")]
 fn independent_component_updates() -> Result<()> {
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../build/components/windows")
@@ -167,6 +174,7 @@ fn independent_component_updates() -> Result<()> {
 
 #[test]
 #[ignore = "requires official Mihomo and zashboard release assets"]
+#[cfg(feature = "legacy-web")]
 fn real_subscription_panel_and_proxy_rollback() -> Result<()> {
     let (platform, executable) = match cfg!(windows) {
         true => ("windows", "mihomo.exe"),
@@ -316,18 +324,15 @@ fn native_commands_use_real_mihomo() -> Result<()> {
         ));
     }
     let shared = Arc::new(Mutex::new(engine));
-    let url = serve(shared.clone())?;
-    let native = |command, params| {
-        request(
-            &url,
-            "native-command",
-            json!({"command":command,"params":params}),
-        )
-    };
-    let (base, _) = url.split_once('#').unwrap();
-    assert!(ureq::post(&format!("{base}api/native-command"))
-        .send_json(json!({"command":"snapshot","params":{}}))
-        .is_err());
+    #[cfg(feature = "legacy-web")]
+    {
+        let url = serve(shared.clone())?;
+        let (base, _) = url.split_once('#').unwrap();
+        assert!(ureq::post(&format!("{base}api/native-command"))
+            .send_json(json!({"command":"snapshot","params":{}}))
+            .is_err());
+    }
+    let native = |command: &str, params| Engine::execute_native(&shared, command, params);
     let initial = native("snapshot", json!({}))?;
     assert_eq!(initial["status"]["running"], true);
     let memory = initial["runtime"]["memory"]
@@ -366,6 +371,13 @@ fn native_commands_use_real_mihomo() -> Result<()> {
             .unwrap()
             .push(json!({"name":name,"type":"select","proxies":["DIRECT","REJECT"]}));
         expected_order.push(name);
+    }
+    // Both providers contain the same node name. Their inherited use lists
+    // must scope individual selections and delay tests to different providers.
+    for index in [3, 4] {
+        let group = config["proxy-groups"][index].as_object_mut().unwrap();
+        let providers = group.remove("use").unwrap();
+        group.insert("<<".into(), json!({"<<":{"use":providers}}));
     }
     let yaml = serde_yaml::to_string(&config)?;
     let created = native(
@@ -594,6 +606,7 @@ fn native_commands_use_real_mihomo() -> Result<()> {
 
 #[test]
 #[ignore = "requires the packaged desktop core"]
+#[cfg(feature = "legacy-web")]
 fn explicit_mixed_port_is_used() -> Result<()> {
     let (platform, executable) = match cfg!(windows) {
         true => ("windows", "mihomo.exe"),
@@ -675,6 +688,7 @@ fn tun_failure_preserves_live_controller_and_connections() -> Result<()> {
         .join("../../build/components/windows")
         .canonicalize()?;
     let data = tempfile::tempdir()?;
+    #[cfg(feature = "legacy-web")]
     install_ui(&seed.join("ui"), &data.path().join("ui"))?;
     let mut engine = Engine::open(data.path().to_owned(), seed.join("mihomo.exe"))?;
     engine.start()?;
@@ -736,6 +750,7 @@ fn windows_tun_routes_tcp_udp_and_dns() -> Result<()> {
         .join("../../build/components/windows")
         .canonicalize()?;
     let data = tempfile::tempdir()?;
+    #[cfg(feature = "legacy-web")]
     install_ui(&seed.join("ui"), &data.path().join("ui"))?;
     let dns = UdpSocket::bind("127.0.0.1:0")?;
     let dns_port = dns.local_addr()?.port();

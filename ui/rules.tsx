@@ -44,13 +44,13 @@ function splitRule(raw:string) {
   return {type,condition:fields[0]??"",policy:fields[1]??"",flags:fields.slice(2)};
 }
 function rowsFor(data:State):RuleRow[] {
-  const overlay=data.overlay;
+  const overlay=data.overlay, deleted=new Set(overlay.delete);
   const before=overlay.prepend.map((raw,index):RuleRow=>({raw,index,source:"prepend"}));
-  const inherited=data.original.filter(raw=>!overlay.delete.includes(raw)).map((original,index):RuleRow=>({raw:overlay.replace[original]??original,index,source:"original",original}));
+  const inherited=data.original.filter(raw=>!deleted.has(raw)).map((original,index):RuleRow=>({raw:overlay.replace[original]??original,index,source:"original",original}));
   const after=overlay.append.map((raw,index):RuleRow=>({raw,index,source:"append"}));
   const fallback=inherited.findIndex(row=>splitRule(row.raw).type.toUpperCase()==="MATCH");
   if(fallback>=0)inherited.splice(fallback,0,...after);
-  return [...before,...inherited,...(fallback<0?after:[]),...data.original.filter(raw=>overlay.delete.includes(raw)).map((raw,index):RuleRow=>({raw,index,source:"deleted",original:raw}))];
+  return [...before,...inherited,...(fallback<0?after:[]),...data.original.filter(raw=>deleted.has(raw)).map((raw,index):RuleRow=>({raw,index,source:"deleted",original:raw}))];
 }
 export async function openRules(props:ToolProps) {
   state.set(null);search.set("");editor.set(null);providerSheet.set(false);providerResults.set([]);

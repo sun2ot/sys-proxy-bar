@@ -3,9 +3,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $sdk = $env:ANDROID_HOME
 if (!$sdk) { throw 'Set ANDROID_HOME to the Android SDK directory' }
-$ndk = "$sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin"
+$ndk = "$sdk/ndk/27.3.13750724/toolchains/llvm/prebuilt/windows-x86_64/bin"
 $lld = Join-Path (rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/ld.lld.exe'
-if (!(Test-Path "$ndk/clang.exe")) { throw 'Install Android NDK 27.2.12479018' }
+if (!(Test-Path "$ndk/clang.exe")) { throw 'Install Android NDK 27.3.13750724' }
 Push-Location $root
 try {
     & "$PSScriptRoot/components.ps1" android

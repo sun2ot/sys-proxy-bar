@@ -419,7 +419,7 @@ impl Engine {
     pub(crate) fn network_read(&self) -> Result<Value> {
         let settings = NetworkSettings::load(&self.dir)?;
         let mut data = settings.resolved()?;
-        let raw: Yaml = serde_yaml::from_str(self.active_yaml())?;
+        let raw = Yaml::Mapping(crate::config::parse_mapping(self.active_yaml())?);
         data["effectiveIpv6"] = json!(if cfg!(target_os = "android") {
             settings.ipv6
         } else {
@@ -432,7 +432,7 @@ impl Engine {
 
     pub(crate) fn log_level_read(&self) -> Result<Value> {
         let settings = NetworkSettings::load(&self.dir)?;
-        let raw: Yaml = serde_yaml::from_str(self.active_yaml())?;
+        let raw = Yaml::Mapping(crate::config::parse_mapping(self.active_yaml())?);
         Ok(json!({
             "level":settings.log_level.as_deref().unwrap_or(raw["log-level"].as_str().unwrap_or("info")),
             "inherited":settings.log_level.is_none()

@@ -1,0 +1,450 @@
+name: Relay CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_VERSION: '1.101.0'
+  NSH_VERSION: '0.11.1'
+
+jobs:
+  shared:
+    name: Shared UI and source identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+      build: ${{ steps.identity.outputs.build }}
+      bundle_sha: ${{ steps.bundle.outputs.sha }}
+      bundle_artifact: ${{ steps.bundle.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify release identity across platforms
+        id: identity
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PYTHON'
+          import json, os, tomllib, xml.etree.ElementTree as ET
+          from pathlib import Path
+          version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+          desktop = tomllib.loads(Path("apps/desktop-ui/Cargo.toml").read_text())["package"]["version"]
+          ui = json.loads(Path("ui/nsh.json").read_text())
+          manifest = ET.parse("apps/android/app/src/main/AndroidManifest.xml").getroot()
+          android = "{http://schemas.android.com/apk/res/android}"
+          build = int(manifest.attrib[android + "versionCode"])
+          assert version == desktop == ui["version"] == manifest.attrib[android + "versionName"], "Version mismatch"
+          assert build == ui["build"], "Build number mismatch"
+          assert ui["nsh"] == "=" + os.environ["NSH_VERSION"], "NSH version mismatch"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version={version}\nbuild={build}\n")
+          PYTHON
+      - name: Rust formatting
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt
+          cargo +"$RUST_VERSION" fmt --all -- --check
+          cargo +"$RUST_VERSION" fmt --manifest-path apps/desktop-ui/Cargo.toml -- --check
+      - name: Install verified NSH compiler
+        run: |
+          mkdir -p "$RUNNER_TEMP/nsh"
+          curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v$NSH_VERSION/nsh-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/nsh.tar.gz"
+          echo "2458511b198e31e2c561a5ca4ac34bc84d0f4bcf3359eff6980d3c23385087b5  $RUNNER_TEMP/nsh.tar.gz" | sha256sum -c -
+          tar xf "$RUNNER_TEMP/nsh.tar.gz" -C "$RUNNER_TEMP/nsh" --strip-components=1
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/relay-tsc"
+          curl -fsSL --retry 3 'https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz' -o "$RUNNER_TEMP/relay-tsc.tgz"
+          echo "7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3  $RUNNER_TEMP/relay-tsc.tgz" | sha256sum -c -
+          tar xf "$RUNNER_TEMP/relay-tsc.tgz" -C "$RUNNER_TEMP/relay-tsc"
+          chmod +x "$RUNNER_TEMP/relay-tsc/package/lib/tsc"
+          echo "NSH_TSC=$RUNNER_TEMP/relay-tsc/package/lib/tsc" >> "$GITHUB_ENV"
+      - name: NSH types and behavior
+        run: |
+          nsh --version
+          nsh check ui --tsc "$NSH_TSC"
+          nsh test ui/*.test.tsx --release -j 2
+      - name: Build the common release UI once
+        id: bundle
+        run: |
+          nsh build ui --release --out build/ci-nsh
+          echo "sha=$(sha256sum build/ci-nsh/bundle.nshc | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          test -f build/ci-nsh/bundle.nshc
+          echo "artifact=relay-ci-nsh-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bundle.outputs.artifact }}
+          path: build/ci-nsh/
+          if-no-files-found: error
+          retention-days: 30
+  windows:
+    name: Windows x64 installer
+    needs: shared
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      RELAY_VERSION: ${{ needs.shared.outputs.version }}
+      RELAY_BUNDLE_SHA: ${{ needs.shared.outputs.bundle_sha }}
+      RELAY_NSH_BUNDLE_DIR: build/ci-nsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.shared.outputs.bundle_artifact }}
+          path: build/ci-nsh
+      - name: Verify source and pinned Rust
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Source identity mismatch' }
+          rustup toolchain install "$($env:RUST_VERSION)-x86_64-pc-windows-msvc" --profile minimal
+          if ($LASTEXITCODE) { throw 'Rust installation failed' }
+          rustup default "$($env:RUST_VERSION)-x86_64-pc-windows-msvc"
+          if ($LASTEXITCODE) { throw 'Rust default toolchain failed' }
+          rustc -V
+      - name: Restore Rust Windows build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            apps/desktop-ui/target
+            build/downloads
+          key: windows-2022-msvc-rust-1.101.0-nsh-0.11.1-features-windows-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1','scripts/geo-assets.json') }}
+          restore-keys: |
+            windows-2022-msvc-rust-1.101.0-nsh-0.11.1-features-windows-
+      - name: Build actual setup
+        id: package
+        shell: pwsh
+        run: |
+          cargo tree --locked -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc --depth 1
+          if ($LASTEXITCODE) { throw 'Launcher feature contract failed' }
+          cargo tree --locked --manifest-path apps/desktop-ui/Cargo.toml --no-default-features --features windows --target x86_64-pc-windows-msvc --depth 1
+          if ($LASTEXITCODE) { throw 'Native UI feature contract failed' }
+          ./scripts/build-windows.ps1
+          if ((Get-FileHash build/components/windows/nsh/bundle.nshc -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RELAY_BUNDLE_SHA) { throw 'NSH bundle digest mismatch' }
+          if (!(Test-Path "build/Relay-$($env:RELAY_VERSION)-windows-x64-setup.exe")) { throw 'Expected setup missing' }
+          $digest = (Get-FileHash "build/Relay-$($env:RELAY_VERSION)-windows-x64-setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (!(Select-String -Path "build/Relay-$($env:RELAY_VERSION)-windows-x64-setup.exe.sha256" -SimpleMatch $digest)) { throw 'Setup digest mismatch' }
+          foreach ($file in 'Relay.exe','Relay-ui.exe','mihomo.exe') {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path "build/components/windows/$file"))
+            $pe = [BitConverter]::ToInt32($bytes,60)
+            if ([BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) { throw "Wrong PE architecture: $file" }
+          }
+          & build/components/windows/mihomo.exe -v
+          if ($LASTEXITCODE) { throw 'Mihomo executable failed' }
+      - name: Windows feature tests
+        shell: pwsh
+        run: |
+          cargo test --locked --release -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc --lib
+          if ($LASTEXITCODE) { throw 'Core tests failed' }
+          cargo test --locked --release -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc --test runtime native_commands_use_real_mihomo -- --ignored --test-threads=1
+          if ($LASTEXITCODE) { throw 'Real Mihomo controller tests failed' }
+          cargo test --locked --release -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc --test snapshot_scope --test async_native -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE) { throw 'Real Mihomo snapshot/async tests failed' }
+          cargo test --locked --release -p relay-core --no-default-features --features windows,legacy-web --target x86_64-pc-windows-msvc --test runtime --no-run
+          if ($LASTEXITCODE) { throw 'Legacy compatibility compile failed' }
+          cargo test --locked --release -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Launcher tests failed' }
+          cargo test --locked --release -p relay-desktop --no-default-features --features windows --target x86_64-pc-windows-msvc wininet_request_and_restore -- --ignored
+          if ($LASTEXITCODE) { throw 'WinINet restore test failed' }
+      - name: Installed native UI regression
+        shell: pwsh
+        run: ./scripts/test-windows-launch.ps1 -Setup "build/Relay-$($env:RELAY_VERSION)-windows-x64-setup.exe" -Disposable -Screenshot build/windows-smoke.png
+      - name: Preserve native setup
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Relay-${{ env.RELAY_VERSION }}-windows-x64-setup-attempt-${{ github.run_attempt }}
+          path: |
+            build/Relay-${{ env.RELAY_VERSION }}-windows-x64-setup.exe
+            build/Relay-${{ env.RELAY_VERSION }}-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Preserve native startup evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relay-windows-${{ env.RELAY_VERSION }}-smoke-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            build/windows-smoke.png
+            build/windows-ui-startup.log
+            build/windows-process-memory.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Preserve successful build cache
+        if: always() && steps.package.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            apps/desktop-ui/target
+            build/downloads
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+  linux:
+    name: Linux amd64 installer
+    needs: shared
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: '4'
+      RELAY_VERSION: ${{ needs.shared.outputs.version }}
+      RELAY_BUNDLE_SHA: ${{ needs.shared.outputs.bundle_sha }}
+      RELAY_NSH_BUNDLE_DIR: build/ci-nsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.shared.outputs.bundle_artifact }}
+          path: build/ci-nsh
+      - name: Native Linux toolchain and GTK4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev pkg-config desktop-file-utils
+          pkg-config --modversion gtk4
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustc -V
+          pwsh --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop-ui/target
+            build/linux-target
+            build/downloads
+          key: relay-linux-ubuntu24-rust1.101-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1','scripts/geo-assets.json') }}-${{ github.sha }}
+          restore-keys: |
+            relay-linux-ubuntu24-rust1.101-${{ hashFiles('Cargo.lock','apps/desktop-ui/Cargo.lock','scripts/components.ps1','scripts/geo-assets.json') }}-
+            relay-linux-ubuntu24-rust1.101-
+      - name: Build Linux-only Rust features and actual Debian installer
+        run: |
+          set -euxo pipefail
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cargo tree --locked -p relay-linux --no-default-features --features linux --target x86_64-unknown-linux-gnu --depth 1
+          cargo tree --locked --manifest-path apps/desktop-ui/Cargo.toml --no-default-features --features linux --target x86_64-unknown-linux-gnu --depth 1
+          pwsh -File scripts/build-linux.ps1 -Python python3
+          chmod +x build/components/linux/mihomo
+          python3 scripts/test-fakeip-restart.py build/components/linux/mihomo
+      - name: Verify package payload and real core
+        run: |
+          set -euxo pipefail
+          f=Relay-$RELAY_VERSION-kubuntu-26.04-amd64.deb
+          (cd build && sha256sum -c "$f.sha256")
+          dpkg-deb -I "build/$f"
+          test "$(dpkg-deb -f "build/$f" Version)" = "$RELAY_VERSION"
+          dpkg-deb -f "build/$f" Depends | grep -F fonts-noto-cjk
+          dpkg-deb -x "build/$f" "$RUNNER_TEMP/relay-extracted"
+          dpkg-deb -e "build/$f" "$RUNNER_TEMP/relay-control"
+          test -x "$RUNNER_TEMP/relay-control/prerm"
+          test -x "$RUNNER_TEMP/relay-control/postrm"
+          (cd "$RUNNER_TEMP/relay-extracted" && md5sum -c ../relay-control/md5sums > "$RUNNER_TEMP/md5sums.log")
+          d="$RUNNER_TEMP/relay-extracted/usr/lib/relay"
+          test ! -e "$RUNNER_TEMP/relay-extracted/usr/share/relay/ui"
+          test ! -e "$RUNNER_TEMP/relay-extracted/usr/share/doc/relay/zashboard-LICENSE.txt"
+          for n in relay-linux relay-native-ui mihomo; do
+            file "$d/$n"
+            readelf -h "$d/$n" | grep 'Advanced Micro Devices X86-64'
+            v=$(readelf --version-info "$d/$n" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu | tail -1 | sed 's/GLIBC_//' || :)
+            if test -n "$v"; then echo "$n needs GLIBC $v"; dpkg --compare-versions "$v" le 2.39; ldd "$d/$n" | tee "$RUNNER_TEMP/ldd-$n"; ! grep -q 'not found' "$RUNNER_TEMP/ldd-$n"; fi
+          done
+          "$d/mihomo" -v
+          cmp "$d/nsh/bundle.nshc" build/components/linux/nsh/bundle.nshc
+          echo "$RELAY_BUNDLE_SHA  $d/nsh/bundle.nshc" | sha256sum -c -
+          for geo in GeoIP.dat GeoSite.dat Country.mmdb GeoLite2-ASN.mmdb; do
+            cmp "$d/geo/$geo" "build/components/linux/geo/$geo"
+          done
+          test "$(find "$d/nsh/assets" -type f -name '*.png' | wc -l)" -ge 265
+          desktop-file-validate "$RUNNER_TEMP/relay-extracted/usr/share/applications/net.relay.client.desktop"
+      - name: Linux feature contract and real core tests
+        run: |
+          set -euo pipefail
+          args=(--locked --release --no-default-features --target x86_64-unknown-linux-gnu --target-dir build/linux-target)
+          cargo test "${args[@]}" -p relay-core --features linux --lib
+          cargo test "${args[@]}" -p relay-core --features linux --test runtime native_commands_use_real_mihomo -- --ignored --test-threads=1
+          cargo test "${args[@]}" -p relay-core --features linux --test snapshot_scope --test async_native -- --include-ignored --test-threads=1
+          mkdir -p build/testing
+          cp build/components/linux/mihomo build/testing/mihomo
+          cargo test "${args[@]}" -p relay-core --features linux --test preview --test rules --test dns --test network -- --ignored --test-threads=1
+          cargo test "${args[@]}" -p relay-core --features linux,legacy-web --test runtime --no-run
+          python3 apps/linux/tests/test_relay_helper.py
+          cargo test "${args[@]}" -p relay-linux --features linux
+          test_binary=$(cargo test "${args[@]}" -p relay-linux --features linux --no-run --message-format=json | python3 -c 'import json, sys; print(next(x["executable"] for x in list(map(json.loads, sys.stdin)) if x.get("reason") == "compiler-artifact" and x.get("executable") and x["target"]["name"] == "relay-linux" and x["profile"]["test"]))')
+          test -x "$test_binary"
+          echo "RELAY_LINUX_TEST_BIN=$test_binary" >> "$GITHUB_ENV"
+          for requested in '' windows linux,android; do
+            features=()
+            if [[ -n "$requested" ]]; then features+=(--features "$requested"); fi
+            log=$(mktemp)
+            if cargo check "${args[@]}" -p relay-core "${features[@]}" >"$log" 2>&1; then
+              cat "$log"
+              echo "Unexpected success with platform features: $requested"
+              exit 1
+            fi
+            grep -F 'Relay requires exactly one matching target feature' "$log"
+            rm -f "$log"
+          done
+      - name: Installed native UI and package lifecycle on Ubuntu 26.04
+        run: bash scripts/test-linux-launch.sh "build/Relay-$RELAY_VERSION-kubuntu-26.04-amd64.deb" "$RELAY_LINUX_TEST_BIN"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Relay-${{ env.RELAY_VERSION }}-kubuntu-26.04-amd64-attempt-${{ github.run_attempt }}
+          path: |
+            build/Relay-${{ env.RELAY_VERSION }}-kubuntu-26.04-amd64.deb
+            build/Relay-${{ env.RELAY_VERSION }}-kubuntu-26.04-amd64.deb.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: linux-${{ env.RELAY_VERSION }}-launch-evidence-attempt-${{ github.run_attempt }}
+          path: build/linux-smoke-evidence
+          if-no-files-found: warn
+          retention-days: 14
+  android:
+    name: Android ARM64 APK and x86_64 JNI contract
+    needs: shared
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RELAY_VERSION: ${{ needs.shared.outputs.version }}
+      RELAY_BUILD: ${{ needs.shared.outputs.build }}
+      RELAY_BUNDLE_SHA: ${{ needs.shared.outputs.bundle_sha }}
+      RELAY_NSH_BUNDLE_DIR: build/ci-nsh
+      RELAY_ANDROID_ABIS: arm64-v8a
+      RELAY_ANDROID_PACKAGE: net.relay.client.ci
+      RELAY_RUN_ANDROID_TESTS: '1'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.shared.outputs.bundle_artifact }}
+          path: build/ci-nsh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17.0.21.1+2'
+          verify-signature: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Install Android SDK and verified NDK
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          # Provision a complete, checksum-verified SDK independent of the runner image.
+          export ANDROID_HOME="$RUNNER_TEMP/relay-android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          stage=$(mktemp -d "$RUNNER_TEMP/relay-sdk-XXXXXX")
+          mkdir -p "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/platform-35_r02.zip -o "$stage/platform.zip"
+          echo "0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0  $stage/platform.zip" | sha256sum -c -
+          unzip -q "$stage/platform.zip" -d "$ANDROID_HOME/platforms"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/build-tools_r35.0.1_linux.zip -o "$stage/build-tools.zip"
+          echo "5993499f3229a021b89f87088c57242aeefaa62316bf3d69da7de40bfd5350f1  $stage/build-tools.zip" | sha256sum -c -
+          unzip -q "$stage/build-tools.zip" -d "$stage"
+          mv "$stage/android-15" "$ANDROID_HOME/build-tools/35.0.1"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -o "$stage/ndk.zip"
+          echo "601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9  $stage/ndk.zip" | sha256sum -c -
+          unzip -q "$stage/ndk.zip" -d "$stage"
+          mv "$stage/android-ndk-r27d" "$ANDROID_HOME/ndk/27.3.13750724"
+          rm -rf "$stage"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          for tool in aapt2 d8 apksigner zipalign; do test -x "$ANDROID_HOME/build-tools/35.0.1/$tool"; done
+          grep -F 'Pkg.Revision=35.0.1' "$ANDROID_HOME/build-tools/35.0.1/source.properties"
+          grep -F 'Pkg.Revision = 27.3.13750724' "$ANDROID_HOME/ndk/27.3.13750724/source.properties"
+          test -x "$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: relay-android-rust1.101-go1.26.12-ndk27d-${{ hashFiles('Cargo.lock','scripts/build-android.sh','scripts/geo-assets.json') }}-${{ github.sha }}
+          restore-keys: |
+            relay-android-rust1.101-go1.26.12-ndk27d-${{ hashFiles('Cargo.lock','scripts/build-android.sh','scripts/geo-assets.json') }}-
+            relay-android-rust1.101-go1.26.12-ndk27d-
+      - name: Verify Android-only features and build x86_64 JNI
+        run: |
+          cargo tree --locked -p relay-android --no-default-features --features android --target aarch64-linux-android --depth 1
+          cargo tree --locked -p relay-android --no-default-features --features android --target x86_64-linux-android --depth 1
+          ndk="$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang="$ndk/x86_64-linux-android29-clang"
+          CC_x86_64_linux_android="$clang" AR_x86_64_linux_android="$ndk/llvm-ar" \
+            CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$clang" \
+            CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --locked --release -p relay-android --no-default-features --features android --target x86_64-linux-android
+          readelf -h target/x86_64-linux-android/release/librelay_android.so | grep 'Advanced Micro Devices X86-64'
+      - name: Build actual ARM64 APK and run Android JVM regressions
+        run: |
+          # Never use or replace the separate beta or production package identity.
+          export RELAY_DEBUG_KEYSTORE="$RUNNER_TEMP/relay-ci-signing/debug.keystore"
+          ./scripts/build-android.sh
+      - name: Verify signed APK, version and native payload
+        run: |
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          apk=build/android/Relay-ci-debug.apk
+          mkdir -p build/ci-apk
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee build/ci-apk/signing.txt
+          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' build/ci-apk/signing.txt
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt2" dump badging "$apk" | tee build/ci-apk/badging.txt
+          grep -F "package: name='net.relay.client.ci' versionCode='$RELAY_BUILD' versionName='$RELAY_VERSION'" build/ci-apk/badging.txt
+          grep -F "native-code: 'arm64-v8a'" build/ci-apk/badging.txt
+          python3 scripts/verify-android-apk.py "$apk" "$RELAY_NSH_BUNDLE_DIR" "$RELAY_BUNDLE_SHA"
+          filename="Relay-$RELAY_VERSION-android-arm64-ci.apk"
+          cp "$apk" "build/ci-apk/$filename"
+          (cd build/ci-apk && sha256sum "$filename" > "$filename.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Relay-${{ env.RELAY_VERSION }}-android-arm64-ci-attempt-${{ github.run_attempt }}
+          path: |
+            build/ci-apk/Relay-${{ env.RELAY_VERSION }}-android-arm64-ci.apk
+            build/ci-apk/Relay-${{ env.RELAY_VERSION }}-android-arm64-ci.apk.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: relay-android-${{ env.RELAY_VERSION }}-apk-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            build/ci-apk/signing.txt
+            build/ci-apk/badging.txt
+          if-no-files-found: warn
+          retention-days: 14

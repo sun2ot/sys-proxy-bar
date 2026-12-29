@@ -13,18 +13,19 @@ mod profiles;
 mod rules;
 #[cfg(target_os = "linux")]
 mod startup;
+#[cfg(feature = "legacy-web")]
 mod sync;
 #[cfg(windows)]
 mod update;
 #[cfg(target_os = "linux")]
 #[path = "update_linux.rs"]
 mod update;
+#[cfg(feature = "legacy-web")]
 mod web;
 #[cfg(any(windows, target_os = "linux"))]
 pub use update::active_binary;
 
 use anyhow::{bail, ensure, Context, Result};
-use fs2::FileExt;
 use profiles::Profiles;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,7 +35,10 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -42,6 +46,7 @@ use uuid::Uuid;
 
 pub type Shared = Arc<Mutex<Engine>>;
 pub use geo::install_geo_resources;
+#[cfg(feature = "legacy-web")]
 pub use web::serve;
 
 const DEFAULT_YAML: &str = "mode: rule\nlog-level: info\nrules:\n  - MATCH,DIRECT\n";
@@ -57,8 +62,10 @@ pub struct Engine {
     pub dir: PathBuf,
     binary: PathBuf,
     profiles: Profiles,
+    proxy_from_yaml: bool,
     ports: Ports,
     settings_port: u16,
+    #[cfg(any(windows, target_os = "linux", feature = "legacy-web"))]
     settings_listener: Option<TcpListener>,
     #[cfg(any(windows, target_os = "linux"))]
     pac_guard: Option<Arc<()>>,
@@ -68,6 +75,11 @@ pub struct Engine {
     #[cfg(any(windows, target_os = "linux"))]
     proxy_changed: Option<Box<dyn Fn(u16) -> Result<()> + Send>>,
     secret: String,
+    controller_agent: ureq::Agent,
+    deferred_gate: Arc<Mutex<()>>,
+    exit_probe_gate: Arc<Mutex<()>>,
+    deferred_closed: Arc<AtomicBool>,
+    route_generation: Arc<AtomicU64>,
     child: Option<Child>,
     preview: bool,
     preview_error: Option<String>,
@@ -81,6 +93,84 @@ pub struct Engine {
     job: job::Job,
 }
 
+struct RouteFence {
+    closed: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+    expected: u64,
+}
+
+impl RouteFence {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            !self.closed.load(Ordering::Acquire)
+                && self.generation.load(Ordering::Acquire) == self.expected,
+            "运行状态已改变，请重试"
+        );
+        Ok(())
+    }
+}
+
+struct DownloadPlan {
+    fence: RouteFence,
+    proxy_port: Option<u16>,
+    agent: ureq::Agent,
+}
+
+impl DownloadPlan {
+    fn fetch(&self, url: &str, user_agent: &str, timeout: Duration) -> Result<ureq::Response> {
+        let mut url = url::Url::parse(url).context("请输入 HTTP(S) 地址")?;
+        let deadline = Instant::now() + timeout;
+        // Follow redirects on the captured route only, checking cancellation
+        // before every request. A redirect cannot silently downgrade HTTPS.
+        let https_only = url.scheme() == "https";
+        for _ in 0..=5 {
+            self.fence.check()?;
+            ensure!(
+                url.has_host()
+                    && (url.scheme() == "https" || (!https_only && url.scheme() == "http")),
+                "下载地址或重定向协议无效"
+            );
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "下载超时");
+            let response = self
+                .agent
+                .get(url.as_str())
+                .set("User-Agent", user_agent)
+                .timeout(remaining)
+                .call()
+                .map_err(|error| match error {
+                    ureq::Error::Status(code, _) => anyhow::anyhow!("下载失败：HTTP {code}"),
+                    ureq::Error::Transport(_) => anyhow::anyhow!("下载失败，请检查地址和网络"),
+                })?;
+            self.fence.check()?;
+            if !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(response);
+            }
+            url = url.join(response.header("Location").context("重定向缺少地址")?)?;
+        }
+        bail!("下载重定向次数超过限制")
+    }
+
+    fn reader<R: Read>(&self, inner: R) -> FencedReader<'_, R> {
+        FencedReader {
+            inner,
+            fence: &self.fence,
+        }
+    }
+}
+
+struct FencedReader<'a, R> {
+    inner: R,
+    fence: &'a RouteFence,
+}
+
+impl<R: Read> Read for FencedReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.fence.check().map_err(std::io::Error::other)?;
+        self.inner.read(buffer)
+    }
+}
+
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().context("缺少配置目录")?)?;
     file.write_all(data)?;
@@ -89,6 +179,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "legacy-web")]
 pub fn install_ui(source: &Path, target: &Path) -> Result<()> {
     if target.join("index.html").is_file() {
         return Ok(());
@@ -116,15 +207,48 @@ pub fn install_ui(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+// Mihomo stores its Fake-IP pool allocation state in its SIGTERM handler.
+// A forced kill would lose that state even when store-fake-ip is enabled.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+fn stop_android_core(child: &mut Child, grace: Duration) {
+    if matches!(child.try_wait(), Ok(None))
+        && unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } == 0
+    {
+        let deadline = Instant::now() + grace;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => (),
+                Err(_) => break,
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Engine {
     pub fn open(dir: PathBuf, binary: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir)?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Previous releases created the data directory using the user's
+            // default umask. Protect old as well as newly created core files.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(dir.join("client.lock"))?;
-        lock.try_lock_exclusive().context("客户端已在运行")?;
+        lock.try_lock()
+            .map_err(std::io::Error::from)
+            .context("客户端已在运行")?;
         let profiles = Profiles::open(&dir)?;
         let ports: Ports = match fs::read(dir.join("ports.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).context("无法读取应用端口设置")?,
@@ -163,8 +287,10 @@ impl Engine {
             dir,
             binary,
             profiles,
+            proxy_from_yaml: proxy.is_some(),
             ports,
             settings_port,
+            #[cfg(any(windows, target_os = "linux", feature = "legacy-web"))]
             settings_listener: Some(settings_listener),
             #[cfg(any(windows, target_os = "linux"))]
             pac_guard: None,
@@ -174,6 +300,14 @@ impl Engine {
             #[cfg(any(windows, target_os = "linux"))]
             proxy_changed: None,
             secret: Uuid::new_v4().simple().to_string(),
+            controller_agent: ureq::AgentBuilder::new()
+                .try_proxy_from_env(false)
+                .redirects(0)
+                .build(),
+            deferred_gate: Arc::new(Mutex::new(())),
+            exit_probe_gate: Arc::new(Mutex::new(())),
+            deferred_closed: Arc::new(AtomicBool::new(false)),
+            route_generation: Arc::new(AtomicU64::new(0)),
             child: None,
             preview: false,
             preview_error: None,
@@ -212,14 +346,40 @@ impl Engine {
     pub fn tun_active(&mut self) -> bool {
         self.tun && self.running()
     }
+    /// Invalidate any in-flight deferred command before changing the route or shutting down.
+    pub fn cancel_deferred(&self) {
+        self.route_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Independent signal so desktop shutdown stops new work without waiting
+    /// for a synchronous controller transaction to release the engine mutex.
+    pub fn shutdown_signal(&self) -> Arc<AtomicBool> {
+        self.deferred_closed.clone()
+    }
+
+    pub fn close_deferred(&mut self) {
+        self.deferred_closed.store(true, Ordering::Release);
+        self.cancel_deferred();
+    }
+
     pub fn stop(&mut self) {
+        self.cancel_deferred();
+        self.stop_owned_core();
+    }
+
+    fn stop_owned_core(&mut self) {
         self.preview = false;
         self.preview_error = None;
         self.started_at = None;
         self.traffic_sample = None;
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            #[cfg(target_os = "android")]
+            stop_android_core(&mut child, Duration::from_secs(2));
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 
@@ -256,12 +416,13 @@ impl Engine {
     }
 
     fn api(&self, method: &str, route: &str) -> ureq::Request {
-        ureq::request(
-            method,
-            &format!("http://127.0.0.1:{}{route}", self.controller),
-        )
-        .set("Authorization", &format!("Bearer {}", self.secret))
-        .timeout(Duration::from_secs(3))
+        self.controller_agent
+            .request(
+                method,
+                &format!("http://127.0.0.1:{}{route}", self.controller),
+            )
+            .set("Authorization", &format!("Bearer {}", self.secret))
+            .timeout(Duration::from_secs(3))
     }
 
     fn active_yaml(&self) -> &str {
@@ -402,7 +563,13 @@ impl Engine {
             return Ok(());
         }
         ensure!(!self.tun && self.fd.is_none(), "请先断开 VPN/TUN");
-        self.stop();
+        // The first isolated preview does not change the network route of a
+        // pending direct subscription. Replacing an existing/dead core does.
+        if self.child.is_some() {
+            self.stop();
+        } else {
+            self.stop_owned_core();
+        }
         reserve_port(
             "Mihomo 控制器",
             Some(self.controller),
@@ -517,6 +684,7 @@ impl Engine {
 
     #[cfg(any(windows, target_os = "linux"))]
     fn reload(&mut self, path: &Path) -> Result<()> {
+        self.cancel_deferred();
         let log_offset = fs::metadata(self.dir.join("mihomo.log"))?.len();
         self.api("PUT", "/configs?force=true")
             .timeout(Duration::from_secs(25))
@@ -545,6 +713,21 @@ impl Engine {
         self.start_error = result.as_ref().err().map(|error| format!("{error:#}"));
         result
     }
+    // Android owns the actual VPN interface. A replacement descriptor supplied
+    // after Builder.establish() can invalidate the previous interface, so only
+    // the service can roll back by establishing a fresh interface.
+    #[cfg(target_os = "android")]
+    pub fn attach_vpn(&mut self, fd: i32) -> Result<()> {
+        self.tun = true;
+        self.fd = Some(fd);
+        let applied = self.start();
+        if applied.is_err() {
+            self.detach_vpn()?;
+        }
+        applied
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn set_tun(&mut self, enabled: bool, fd: Option<i32>) -> Result<()> {
         let previous = (self.tun, self.fd);
         let was_running = self.running();
@@ -595,6 +778,14 @@ impl Engine {
     }
     fn save_profiles(&mut self, next: Profiles) -> Result<()> {
         atomic_write(&self.dir.join("profiles.json"), &serde_json::to_vec(&next)?)?;
+        if self.profiles.active.as_ref().map(|item| item.revision)
+            != next.active.as_ref().map(|item| item.revision)
+        {
+            self.proxy_from_yaml = next
+                .active
+                .as_ref()
+                .is_some_and(|item| config::mixed_port(&item.yaml).ok().flatten().is_some());
+        }
         self.profiles = next;
         Ok(())
     }
@@ -676,11 +867,54 @@ impl Engine {
     }
     fn status(&mut self) -> Value {
         json!({"running":self.running(), "tun":self.tun_active(), "port":self.port, "panel":self.panel(),
-            "profiles":self.profiles.summary(), "proxyFromYaml":config::mixed_port(self.active_yaml()).ok().flatten().is_some(),
+            "profiles":self.profiles.summary(), "proxyFromYaml":self.proxy_from_yaml,
             "ports":self.ports, "settingsPort":self.settings_port, "controllerPort":self.controller,
             "startError":self.start_error,
             "windows":cfg!(windows), "desktop":cfg!(any(windows, target_os = "linux"))})
     }
+    fn download_plan(&mut self) -> Result<DownloadPlan> {
+        ensure!(
+            !self.deferred_closed.load(Ordering::Acquire),
+            "客户端正在退出"
+        );
+        let port = if self.configured() && self.running() {
+            Some(self.port)
+        } else {
+            None
+        };
+        let mut builder = ureq::AgentBuilder::new()
+            .try_proxy_from_env(true)
+            .redirects(0);
+        if let Some(port) = port {
+            builder = builder.proxy(ureq::Proxy::new(format!("http://127.0.0.1:{port}"))?);
+        }
+        Ok(DownloadPlan {
+            fence: self.route_fence(),
+            proxy_port: port,
+            agent: builder.build(),
+        })
+    }
+
+    fn route_fence(&self) -> RouteFence {
+        RouteFence {
+            closed: self.deferred_closed.clone(),
+            generation: self.route_generation.clone(),
+            expected: self.route_generation.load(Ordering::Acquire),
+        }
+    }
+
+    fn validate_download(&mut self, plan: &DownloadPlan) -> Result<()> {
+        plan.fence.check()?;
+        let port = if self.configured() && self.running() {
+            Some(self.port)
+        } else {
+            None
+        };
+        ensure!(port == plan.proxy_port, "代理状态已改变，请重试");
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "legacy-web"))]
     fn download(&mut self, url: &str) -> Result<ureq::Request> {
         let mut builder = ureq::AgentBuilder::new().try_proxy_from_env(true);
         if self.configured() && self.running() {
@@ -689,10 +923,12 @@ impl Engine {
         Ok(builder.build().get(url))
     }
     fn action(&mut self, action: &str, body: Value) -> Result<Value> {
+        #[cfg(feature = "legacy-web")]
         if action == "native-command" {
             let command = body["command"].as_str().context("缺少客户端操作")?;
             return self.native_command(command, body["params"].clone());
         }
+        #[cfg(feature = "legacy-web")]
         if let Some(operation) = action.strip_prefix("sync-") {
             return self.sync(operation, body);
         }
@@ -702,6 +938,7 @@ impl Engine {
         match action {
             "state" => (),
             "health" => return Ok(json!({"running":self.running(),"tun":self.tun_active()})),
+            #[cfg(feature = "legacy-web")]
             "ports-save" => {
                 let ports: Ports = serde_json::from_value(body)
                     .context("端口必须为 1–65535 间的整数，或者留空")?;
@@ -727,12 +964,13 @@ impl Engine {
                 atomic_write(&self.dir.join("ports.json"), &serde_json::to_vec(&ports)?)?;
                 self.ports = ports;
             }
+            #[cfg(feature = "legacy-web")]
             "update-ui" => {
                 self.api("POST", "/upgrade/ui")
                     .timeout(Duration::from_secs(180))
                     .call()?;
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(all(feature = "legacy-web", any(windows, target_os = "linux")))]
             "update-core" => self.update_binary()?,
             _ => bail!("未知操作"),
         }
@@ -760,5 +998,197 @@ fn reserve_port(name: &str, port: Option<u16>, excluded: &[Option<u16>]) -> Resu
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
+        let _ = self._lock.unlock();
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[test]
+fn client_lock_excludes_other_processes_and_releases_on_drop() -> Result<()> {
+    const CHILD_DIR: &str = "RELAY_TEST_LOCK_CHILD_DIR";
+    const EXPECT_BLOCKED: &str = "RELAY_TEST_LOCK_EXPECT_BLOCKED";
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let opened = Engine::open(dir.into(), "unused".into());
+        if std::env::var_os(EXPECT_BLOCKED).is_some() {
+            let error = opened
+                .err()
+                .context("second process acquired an owned lock")?;
+            assert!(error.to_string().contains("客户端已在运行"));
+            return Ok(());
+        }
+        opened?;
+        return Ok(());
+    }
+
+    let data = tempfile::tempdir()?;
+    let child = |blocked: bool| -> Result<()> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "client_lock_excludes_other_processes_and_releases_on_drop",
+            ])
+            .env(CHILD_DIR, data.path())
+            .env_remove(EXPECT_BLOCKED);
+        if blocked {
+            command.env(EXPECT_BLOCKED, "1");
+        }
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "client lock child failed");
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("client lock child hung; try_lock must be nonblocking");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let owner = Engine::open(data.path().to_owned(), "unused".into())?;
+    child(true)?;
+    drop(owner);
+    child(false)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod controller_tests {
+    use super::*;
+
+    #[test]
+    fn authenticated_controller_bypasses_environment_proxy_and_disables_redirects() -> Result<()> {
+        // Environment variables are isolated in a subprocess, not changed in
+        // the parallel test runner. Both the controller and proxy are local.
+        const CHILD_DIR: &str = "RELAY_TEST_CONTROLLER_CHILD_DIR";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let engine = Engine::open(dir.into(), "unused".into())?;
+            let response = engine.api("GET", "/configs").call()?;
+            assert_eq!(response.status(), 302);
+            return Ok(());
+        }
+        let data = tempfile::tempdir()?;
+        let controller = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let sink = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let redirect = format!("http://{}/redirect", sink.server_addr());
+        let proxy = format!("http://{}", sink.server_addr());
+        let controller_port = controller.server_addr().to_ip().unwrap().port();
+        fs::write(
+            data.path().join("ports.json"),
+            serde_json::to_vec(&json!({"settings":null,"controller":controller_port}))?,
+        )?;
+        let server = thread::spawn(move || {
+            let request = controller
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .expect("request should reach the local controller");
+            assert_eq!(request.url(), "/configs");
+            assert!(request
+                .headers()
+                .iter()
+                .any(|header| header.field.equiv("Authorization")
+                    && header.value.as_str().starts_with("Bearer ")));
+            request
+                .respond(
+                    tiny_http::Response::empty(302)
+                        .with_header(tiny_http::Header::from_bytes("Location", redirect).unwrap()),
+                )
+                .unwrap();
+        });
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "controller_tests::authenticated_controller_bypasses_environment_proxy_and_disables_redirects"])
+            .env(CHILD_DIR, data.path())
+            .env("HTTP_PROXY", &proxy)
+            .env("http_proxy", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .env("all_proxy", &proxy)
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .output()?;
+        server.join().unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        assert!(
+            sink.try_recv().unwrap().is_none(),
+            "neither proxy nor redirect should be contacted"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn android_core_shutdown_saves_state_and_reaps_an_unresponsive_child() -> Result<()> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let directory = tempfile::tempdir()?;
+    let ready = directory.path().join("ready");
+    let saved = directory.path().join("fake-ip-state");
+    let descriptor = directory.path().join("vpn-descriptor");
+    fs::write(&descriptor, b"held by Android service")?;
+    let mut retained = File::open(descriptor)?;
+    for handler in ["trap ': > fake-ip-state; exit 0' TERM", "trap '' TERM"] {
+        // Model Android's parent-owned VPN descriptor: the child inherits
+        // its own copy, which must not close the service's descriptor.
+        let fd = retained.as_raw_fd();
+        let mut command = Command::new("sh");
+        command.current_dir(directory.path()).arg("-c").arg(format!(
+            "set -e; test -r /proc/self/fd/{fd}; {handler}; : > ready; while :; do :; done"
+        ));
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ready.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !ready.exists() {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("shutdown test child was not ready");
+        }
+        let started = Instant::now();
+        stop_android_core(&mut child, Duration::from_millis(250));
+        assert!(child.try_wait()?.is_some(), "owned child must be reaped");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        retained.seek(SeekFrom::Start(0))?;
+        let mut parent_data = String::new();
+        retained.read_to_string(&mut parent_data)?;
+        assert_eq!(parent_data, "held by Android service");
+        if handler.contains("fake-ip-state") {
+            assert!(saved.is_file(), "TERM handler must run before exit");
+            fs::remove_file(&saved)?;
+        } else {
+            assert!(!saved.exists());
+            assert!(started.elapsed() >= Duration::from_millis(250));
+        }
+        fs::remove_file(&ready)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn an_existing_data_directory_becomes_private() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("legacy");
+    fs::create_dir(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    let engine = Engine::open(dir.clone(), root.path().join("mihomo"))?;
+    assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+    drop(engine);
+    Ok(())
 }

@@ -1,4 +1,4 @@
-import { Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize } from "nsh";
+import { batch, Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import { BackHandler } from "nsh/mobile";
 import { Application, currentWindow, Window } from "nsh/desktop";
@@ -15,7 +15,10 @@ import { RulesPage } from "./rules";
 import { ProfileEditor } from "./profile-editor";
 
 type Traffic = { up?: number | null; down?: number | null; uploadTotal?: number | null; downloadTotal?: number | null };
-type Runtime = { proxies?: ProxyGroup[]; connections?: Connection[]; logs?: LogRecord[]; proxyError?: string|null; traffic?: Traffic; mode?: string; version?: string; uptimeSeconds?: number | null; memory?: number | null };
+type GroupSummary = Pick<ProxyGroup, "name" | "now" | "hidden">;
+type Runtime = { proxies?: ProxyGroup[]; groupSummaries?: GroupSummary[]; connections?: Connection[]; connectionCount?: number; logs?: LogRecord[]; proxyError?: string|null; traffic?: Traffic | null; mode?: string | null; version?: string | null; uptimeSeconds?: number | null; memory?: number | null };
+type DashboardStats = Pick<Runtime, "traffic" | "uptimeSeconds" | "memory" | "connectionCount">;
+type PollScope = "summary" | "proxies" | "connections" | "logs";
 type Status = { running?: boolean; tun?: boolean; port?: number; controllerPort?: number; profiles?: Profile[]; startError?: string };
 type Snapshot = { status: Status; runtime: Runtime };
 type ExitInfo = { ip: string; countryCode: string | null; country: string | null; organization: string | null; source: string; route: "mihomo" | "direct" };
@@ -24,14 +27,26 @@ type Desktop = { proxy?: boolean; tun?: boolean };
 type Draft = { id: string; revision: string; name: string; yaml: string; subscription?: string };
 type Page = "dashboard" | "proxies" | "profiles" | "connections" | "logs" | "rules" | "edit" | "access" | ToolPage;
 
-const status = signal<Status>({});
-const runtime = signal<Runtime>({});
-const vpn = signal<Vpn>({ connected: false });
-const desktopState = signal<Desktop>({});
+function sameData<T>(previous:T,next:T) { return JSON.stringify(previous)===JSON.stringify(next); }
+const status = signal<Status>({}, {equals:sameData});
+const currentMode = signal<string|undefined>();
+const coreVersion = signal<string|undefined>();
+const proxyError = signal<string|null|undefined>();
+const proxiesLoading = signal(false);
+const logs = signal<LogRecord[]>([], {equals:sameData});
+const groupSummaries = signal<GroupSummary[]>([], {equals:sameData});
+const dashboardStats = signal<DashboardStats>({}, {equals:sameData});
+const latestDashboardStats: DashboardStats = {};
+let latestSamples:{up:number;down:number}[]=[];
+const vpn = signal<Vpn>({ connected: false }, {equals:sameData});
+const desktopState = signal<Desktop>({}, {equals:sameData});
 const page = signal<Page>("dashboard");
 const stack = signal<Page[]>([]);
-const visited = signal<Page[]>(["dashboard"]);
+const visitedTabs = signal<Page[]>(["dashboard"]);
 const visibleLayers = signal<Page[]>(["dashboard"]);
+// Keep top-level tabs for their scroll/selection state; release secondary
+// routes after their exit transition rather than retaining every list forever.
+const mountedPages = computed(() => [...new Set([...visitedTabs(),...stack(),...visibleLayers()])],{equals:(a,b)=>a.length===b.length&&a.every((value,index)=>value===b[index])});
 const tabAnimation = signal<"fade"|"slide">("fade");
 const pageMotion = new Map<Page,{opacity:ReturnType<typeof createAnimatedValue>;offset:ReturnType<typeof createAnimatedValue>;scale:ReturnType<typeof createAnimatedValue>}>();
 const getPageMotion = (value: Page) => {
@@ -47,6 +62,9 @@ let probeKey = "", probeTime = 0;
 let probing = false;
 const busy = signal(false);
 let polling: Promise<void> | undefined;
+let pollingScope: PollScope | undefined;
+let refreshQueued = false;
+let refreshDuringWork = false;
 const ready = signal(false);
 const notice = signal("");
 const failure = signal("");
@@ -55,13 +73,12 @@ const samples = signal<{ up: number; down: number }[]>([]);
 const draft = signal<Draft>({ id: "", revision: "", name: "", yaml: "" });
 const editorSession = signal(0);
 const editorDirty = signal(false);
-const groups = signal<ProxyGroup[]>([]);
-const profiles = signal<Profile[]>([]);
+const groups = signal<ProxyGroup[]>([], {equals:sameData});
+const profiles = signal<Profile[]>([], {equals:sameData});
 const activeProfile = computed(() => profiles().find(p => p.active));
-const currentMode = computed(()=>runtime().mode);
 const routeFingerprint = computed(() => JSON.stringify([
-  status().running, status().port, activeProfile()?.id, runtime().mode,
-  groups().map(group => [group.name, group.now]), vpn().state, desktopState().proxy, desktopState().tun
+  status().running, status().port, activeProfile()?.id, currentMode(),
+  groupSummaries().map(group => [group.name, group.now]), vpn().state, desktopState().proxy, desktopState().tun
 ]));
 const isAndroid = platform.os === "android";
 const desktop = platform.desktop;
@@ -88,21 +105,55 @@ const row = "flex-row items-center gap-3";
 const line = "flex-row items-center justify-between gap-3";
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
+function publishDashboard() {
+  dashboardStats.set({...latestDashboardStats});
+  samples.set(latestSamples);
+}
 function setSnapshot(value: Snapshot) {
-  if(JSON.stringify(value.status)!==JSON.stringify(status()))status.set(value.status);
-  const nextProfiles=value.status.profiles??[];
-  if(JSON.stringify(nextProfiles)!==JSON.stringify(profiles()))profiles.set(nextProfiles);
-  setRuntime(value.runtime);
-  if (value.status.running && value.runtime.traffic) {
-    const { up, down } = value.runtime.traffic;
-    if (typeof up === "number" && typeof down === "number") samples.set([...samples().slice(-29), { up, down }]);
-  } else samples.set([]);
+  batch(()=>{
+    const {profiles:nextProfiles,...nextStatus}=value.status;
+    const previous=activeProfile();
+    status.set(nextStatus);
+    profiles.set(nextProfiles??[]);
+    const current=activeProfile();
+    if(!("proxies" in value.runtime)&&(previous?.id!==current?.id||previous?.updatedAt!==current?.updatedAt||currentMode()!==(value.runtime.mode??undefined)))groups.set([]);
+    if (value.status.running && value.runtime.traffic) {
+      const { up, down } = value.runtime.traffic;
+      if (typeof up === "number" && typeof down === "number") latestSamples=[...latestSamples.slice(-29), {up,down}];
+    } else if(latestSamples.length)latestSamples=[];
+    setRuntime(value.runtime);
+  });
 }
 function setRuntime(value: Runtime) {
-  recordConnections(value.connections ?? []);
-  runtime.set(value);
-  const next=(value.proxies??[]).filter(group=>!group.hidden);
-  if(JSON.stringify(next)!==JSON.stringify(groups()))groups.set(next);
+  batch(()=>{
+    if ("connections" in value) recordConnections(value.connections??[]);
+    if ("mode" in value) currentMode.set(value.mode??undefined);
+    if ("version" in value) coreVersion.set(value.version??undefined);
+    if ("proxyError" in value) proxyError.set(value.proxyError);
+    if ("logs" in value) logs.set(value.logs??[]);
+    if ("proxies" in value) {
+      groups.set((value.proxies??[]).filter(group=>!group.hidden));
+      proxiesLoading.set(false);
+    }
+    if ("groupSummaries" in value) groupSummaries.set((value.groupSummaries??[]).filter(group=>!group.hidden));
+    else if ("proxies" in value) groupSummaries.set(groups().map(({name,now})=>({name,now})));
+    if("traffic" in value)latestDashboardStats.traffic=value.traffic;
+    if("uptimeSeconds" in value)latestDashboardStats.uptimeSeconds=value.uptimeSeconds;
+    if("memory" in value)latestDashboardStats.memory=value.memory;
+    if("connectionCount" in value)latestDashboardStats.connectionCount=value.connectionCount;
+    else if("connections" in value)latestDashboardStats.connectionCount=value.connections?.length??0;
+    // Continue sampling off-page, but do not redraw hidden dashboard graphs.
+    if (visibleLayers().includes("dashboard")) publishDashboard();
+  });
+}
+function pollScope(value:Page):PollScope {
+  if (value==="dashboard")return "summary";
+  if (value==="proxies")return "proxies";
+  if (value==="logs")return "logs";
+  return "connections";
+}
+function getSnapshot(scope:PollScope=pollScope(page())) {
+  return command<Snapshot>("snapshot",{scope});
 }
 async function command<T>(name: string, params: Record<string, unknown> = {}): Promise<T> {
   const timeout=name.startsWith("geo-")?900000:180000;
@@ -132,23 +183,36 @@ async function checkExit(force = false) {
   }
 }
 async function refresh() {
-  if (busy()) return;
-  if (polling) return polling;
+  if (busy()&&!refreshDuringWork) return;
+  const scope=pollScope(page());
+  if (polling) {
+    if(scope!==pollingScope)refreshQueued=true;
+    return polling;
+  }
+  pollingScope=scope;
   polling = (async () => {
     try {
-      setSnapshot(await command<Snapshot>("snapshot"));
+      setSnapshot(await getSnapshot(scope));
       if (isAndroid) vpn.set(await host.call("vpn.state", {}) as Vpn);
       if (desktop) desktopState.set(await host.call("desktop.state", {}) as Desktop);
       ready.set(true);
       failure.set("");
       if (vpn().error) notice.set(vpn().error!);
-    } catch (error) { failure.set(errorText(error)); }
+    } catch (error) { failure.set(errorText(error)); if(scope==="proxies")proxiesLoading.set(false); }
   })();
   try { await polling; }
-  finally { polling = undefined; if (!busy() && !failure()) void checkExit(); }
+  finally {
+    polling=undefined;
+    pollingScope=undefined;
+    const queued=refreshQueued;
+    refreshQueued=false;
+    if((!busy()||refreshDuringWork)&&queued)void refresh();
+    if(!busy()&&!failure())void checkExit();
+  }
 }
-async function run<T>(work: () => Promise<T>, success = "") {
+async function run<T>(work: () => Promise<T>, success = "", deferred = false) {
   if (busy()) return;
+  refreshDuringWork=deferred;
   busy.set(true);
   notice.set("");
   try {
@@ -157,16 +221,30 @@ async function run<T>(work: () => Promise<T>, success = "") {
     if (success) notice.set(success);
     return value;
   } catch (error) { notice.set(errorText(error)); return undefined; }
-  finally { busy.set(false); if (!failure()) void checkExit(); }
+  finally {
+    refreshDuringWork=false;
+    busy.set(false);
+    if(page()==="proxies"&&proxiesLoading())void refresh();
+    if(!failure())void checkExit();
+  }
 }
 async function mutate(name: string, params: Record<string, unknown> = {}, success = "") {
-  const result = await run(async () => {
+  // These commands prepare and perform external IO outside the shared core
+  // lock. Keep status polling active, but continue blocking conflicting UI
+  // mutations until the command and its final snapshot both settle.
+  const deferred=["profile-refresh","profile-meta-save","geo-update","proxy-delay","proxy-node-delay"].includes(name)
+    || (name==="profile-create"&&params.source==="subscription");
+  return await run(async () => {
     const value = await command<unknown>(name, params);
-    if (name === "proxy-delay" || name === "proxy-node-delay") setRuntime(value as Runtime);
-    else setSnapshot(await command<Snapshot>("snapshot"));
+    if(deferred){
+      // A poll may have captured pre-commit state. Drain it before asking
+      // for the authoritative post-commit snapshot, never overwrite it later.
+      refreshDuringWork=false;
+      if(polling)await polling;
+    }
+    setSnapshot(await getSnapshot());
     return value;
-  }, success);
-  return result;
+  }, success, deferred);
 }
 async function toggleVpn() {
   await run(async () => {
@@ -178,7 +256,7 @@ async function toggleVpn() {
 async function toggleDesktop(kind: "proxy" | "tun") {
   await run(async () => {
     desktopState.set(await host.call(kind === "proxy" ? "desktop.toggle-proxy" : "desktop.toggle-tun", {}) as Desktop);
-    setSnapshot(await command<Snapshot>("snapshot"));
+    setSnapshot(await getSnapshot());
   });
 }
 async function hostAction(name: string) { await run(() => host.call(name, {})); }
@@ -193,43 +271,54 @@ function go(next: Page, pop=false) {
     });
     return;
   }
+  if(page()==="access" && accessDirty()){
+    void confirmAccessExit(accessProps).then(ok=>{if(ok)go(next,pop);});
+    return;
+  }
   const from=page(), turn=++pageTurn;
   const nextIsTop=isTop(next), fromIsTop=isTop(from);
   const route=!(nextIsTop&&fromIsTop);
-  if(!pop) stack.set(nextIsTop?[]:[...stack(),from]);
   const fresh=getPageMotion(next);
   const activeLayers=visibleLayers();
   const direction=route?(pop?-1:1):(nav.findIndex(item=>item.page===next)>=nav.findIndex(item=>item.page===from)?1:-1);
   const width=windowSize().width-(wide()?210:0);
   const slide=!route&&tabAnimation()==="slide";
-  if(!visited().includes(next))visited.set([...visited(),next]);
-  notice.set("");
-  if(reduceMotion()) {
-    page.set(next); visibleLayers.set([next]); fresh.opacity.set(1);fresh.offset.set(0);fresh.scale.set(1);
-    for(const value of activeLayers)if(value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
-  } else {
+  batch(()=>{
+    if(!pop) stack.set(nextIsTop?[]:[...stack(),from]);
+    if(nextIsTop&&!visitedTabs().includes(next))visitedTabs.set([...visitedTabs(),next]);
+    notice.set("");
+    if(next==="dashboard")publishDashboard();
+    if(next==="proxies")proxiesLoading.set(true);
+    if(reduceMotion()) {
+      page.set(next);visibleLayers.set([next]);fresh.opacity.set(1);fresh.offset.set(0);fresh.scale.set(1);
+      for(const value of activeLayers)if(value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
+      return;
+    }
+    // Fast navigation can interrupt an exiting route. Cancel older layers so
+    // the compositor never animates more than the outgoing and incoming page.
+    for(const value of activeLayers)if(value!==from&&value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
     if(!activeLayers.includes(next)){fresh.opacity.set(slide?1:0);fresh.offset.set(slide?direction*width:0);fresh.scale.set(route?(pop?1.04:.86):1);}
     page.set(next);
-    visibleLayers.set([...activeLayers.filter(value=>value!==next),next]);
+    visibleLayers.set([from,next]);
+  });
+  if(!reduceMotion()){
     const duration=route?340:slide?300:220;
     const easing: [number,number,number,number]=route?[.18,.82,.22,1]:slide?[0,0,.58,1]:[.42,0,.58,1];
-    const tasks=[] as Promise<unknown>[];
-    for(const value of activeLayers) {
-      if(value===next)continue;
-      const motion=getPageMotion(value);
-      tasks.push(motion.opacity.timing(slide?1:0,{duration,easing}));
-      tasks.push(motion.offset.timing(slide?-direction*width:0,{duration,easing}));
-      tasks.push(motion.scale.timing(route?(pop?.86:.96):1,{duration,easing}));
-    }
-    tasks.push(fresh.opacity.timing(1,{duration,easing}),fresh.offset.timing(0,{duration,easing}),fresh.scale.timing(1,{duration,easing}));
-    void Promise.all(tasks).then(()=>{
+    const motion=getPageMotion(from);
+    void Promise.all([
+      motion.opacity.timing(slide?1:0,{duration,easing}),
+      motion.offset.timing(slide?-direction*width:0,{duration,easing}),
+      motion.scale.timing(route?(pop?.86:.96):1,{duration,easing}),
+      fresh.opacity.timing(1,{duration,easing}),
+      fresh.offset.timing(0,{duration,easing}),
+      fresh.scale.timing(1,{duration,easing})
+    ]).then(()=>{
       if(turn!==pageTurn)return;
       visibleLayers.set([next]);
-      for(const value of activeLayers)if(value!==next){getPageMotion(value).opacity.set(0);getPageMotion(value).offset.set(0);getPageMotion(value).scale.set(1);}
+      motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);
     });
   }
-  if(next==="dashboard")void checkExit();
-  if(next==="connections")void refresh();
+  if(next==="dashboard"||next==="proxies"||next==="connections"||next==="logs")void refresh();
 }
 function back() {
   if(page()==="edit" && editorDirty()){
@@ -340,7 +429,7 @@ function StatusCard() {
           </View>
         </View>
         <View class="flex-row items-start gap-4">
-          <View class="gap-1 min-w-0"><Text class={"text-xs "+muted}>运行时长</Text><Text class={"text-sm font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{active()?elapsed(runtime().uptimeSeconds):"—"}</Text></View>
+          <View class="gap-1 min-w-0"><Text class={"text-xs "+muted}>运行时长</Text><Text class={"text-sm font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{active()?elapsed(dashboardStats().uptimeSeconds):"—"}</Text></View>
           <View class="gap-1 flex-1 min-w-0"><Text class={"text-xs "+muted}>组织</Text><Text class={"text-sm font-semibold "+ink} style={{numberOfLines:2}}>{exitInfo()?.organization??"—"}</Text></View>
         </View>
       </View>
@@ -366,14 +455,14 @@ function TrafficPlot(props: { direction: "up" | "down" }) {
   }} />;
 }
 function TrafficCell(props: { direction: "up" | "down"; total: "uploadTotal" | "downloadTotal"; label: string }) {
-  return <View class={"flex-1 min-w-0 p-3 gap-2 " + inset}><View class={row}><Glyph name={props.direction} tone={accent} /><Text class={"text-sm font-semibold " + muted}>{props.label}</Text></View><Text class={"text-xl font-bold " + ink} style={{ numberOfLines: 1 }}>{formatBytes(runtime().traffic?.[props.direction], true)}</Text><Text class={"text-xs " + muted}>累计 {formatBytes(runtime().traffic?.[props.total])}</Text><TrafficPlot direction={props.direction} /></View>;
+  return <View class={"flex-1 min-w-0 p-3 gap-2 " + inset}><View class={row}><Glyph name={props.direction} tone={accent} /><Text class={"text-sm font-semibold " + muted}>{props.label}</Text></View><Text class={"text-xl font-bold " + ink} style={{ numberOfLines: 1 }}>{formatBytes(dashboardStats().traffic?.[props.direction], true)}</Text><Text class={"text-xs " + muted}>累计 {formatBytes(dashboardStats().traffic?.[props.total])}</Text><TrafficPlot direction={props.direction} /></View>;
 }
 function SpeedCard() {
   return <View class={card}><Label text="网络速度" glyph="up" /><View class="flex-row gap-2"><TrafficCell direction="up" total="uploadTotal" label="上传" /><TrafficCell direction="down" total="downloadTotal" label="下载" /></View></View>;
 }
 function ModeCard() {
   return <View class={card}><Label text="出站模式" glyph="rules" /><View class="flex-row gap-1">{([{ mode: "rule", label: "规则", glyph: "rules" }, { mode: "global", label: "全局", glyph: "globe" }, { mode: "direct", label: "直连", glyph: "◎" }]).map(option =>
-    <Button selected={runtime().mode === option.mode} disabled={!runtime().mode || busy()} class={"flex-1 min-w-0 h-[52px] rounded-[16px] corner-squircle items-center justify-center gap-1 " + (runtime().mode === option.mode ? primary : inset)} style={{transitionProperty:reduceMotion()?"none":"colors",transitionDuration:220,transitionTimingFunction:"ease-in-out"}} onPress={() => mutate("mode-set", { mode: option.mode })}><Glyph name={option.glyph} tone={runtime().mode === option.mode ? primaryInk : muted} /><Text class={"text-sm font-semibold " + (runtime().mode === option.mode ? primaryInk : ink)}>{option.label}</Text></Button>)}</View></View>;
+    <Button selected={currentMode() === option.mode} disabled={!currentMode() || busy()} class={"flex-1 min-w-0 h-[52px] rounded-[16px] corner-squircle items-center justify-center gap-1 " + (currentMode() === option.mode ? primary : inset)} style={{transitionProperty:reduceMotion()?"none":"colors",transitionDuration:220,transitionTimingFunction:"ease-in-out"}} onPress={() => mutate("mode-set", { mode: option.mode })}><Glyph name={option.glyph} tone={currentMode() === option.mode ? primaryInk : muted} /><Text class={"text-sm font-semibold " + (currentMode() === option.mode ? primaryInk : ink)}>{option.label}</Text></Button>)}</View></View>;
 }
 function DashboardProfileCard() {
   const profile=activeProfile;
@@ -408,11 +497,11 @@ function DashboardGroupsCard() {
   const shortLabel=(name:string)=>Array.from(name.trim()).slice(0,1).join("")||"◎";
   return <View testID="dashboard-groups-card" class={card+" min-w-0 overflow-hidden"+(wide()?" flex-1":"")}>
     <Button accessibilityLabel="查看代理组" class={line+" min-h-11"} onPress={()=>go("proxies")}><Label text="代理组" glyph="globe"/><Glyph name="chevron"/></Button>
-    {groups().length?<View class={line+" flex-none min-w-0"}>
-      <Button class="flex-row flex-1 min-w-0 items-end gap-1" onPress={()=>go("proxies")}><Text testID="dashboard-group-count" class={"text-[32px] font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{String(groups().length)}</Text><Text class={"text-sm mb-1 "+muted}>个</Text></Button>
+    {groupSummaries().length?<View class={line+" flex-none min-w-0"}>
+      <Button class="flex-row flex-1 min-w-0 items-end gap-1" onPress={()=>go("proxies")}><Text testID="dashboard-group-count" class={"text-[32px] font-semibold "+ink} style={{fontVariant:["tabular-nums"]}}>{String(groupSummaries().length)}</Text><Text class={"text-sm mb-1 "+muted}>个</Text></Button>
       <View class="flex-row items-center gap-1 shrink-0" testID="dashboard-group-badges">
-        {groups().slice(0,3).map(group=><Button accessibilityLabel={"打开代理组 "+group.name} class={inset+" w-9 h-9 items-center justify-center overflow-hidden"} onPress={()=>{groupName.set(group.name);go("proxies");}}><Text class={"text-base font-semibold "+ink} style={{numberOfLines:1}}>{shortLabel(group.name)}</Text></Button>)}
-        {groups().length>3?<Button accessibilityLabel="全部代理组" class={inset+" w-9 h-9 items-center justify-center"} onPress={()=>go("proxies")}><Text class={"text-xs font-semibold "+muted}>+{groups().length-3}</Text></Button>:null}
+        {groupSummaries().slice(0,3).map(group=><Button accessibilityLabel={"打开代理组 "+group.name} class={inset+" w-9 h-9 items-center justify-center overflow-hidden"} onPress={()=>{groupName.set(group.name);go("proxies");}}><Text class={"text-base font-semibold "+ink} style={{numberOfLines:1}}>{shortLabel(group.name)}</Text></Button>)}
+        {groupSummaries().length>3?<Button accessibilityLabel="全部代理组" class={inset+" w-9 h-9 items-center justify-center"} onPress={()=>go("proxies")}><Text class={"text-xs font-semibold "+muted}>+{groupSummaries().length-3}</Text></Button>:null}
       </View>
     </View>:<Text class={"text-sm "+muted}>{currentMode()==="direct"?"直连模式":"暂无代理组"}</Text>}
   </View>;
@@ -429,12 +518,12 @@ function Dashboard() {
     {wide()?<View class="flex-row items-stretch flex-none gap-3"><View class="flex-1 min-w-0"><DashboardProfileCard/></View><View class="flex-1 min-w-0"><DashboardGroupsCard/></View></View>:<>
       <View class="flex-none w-full min-w-0"><DashboardProfileCard/></View><View class="flex-none w-full min-w-0"><DashboardGroupsCard/></View>
     </>}
-    <View testID="core-memory-card" class={card+" "+line+" flex-none"}><Label text="核心内存" glyph="memory"/><Text testID="core-memory-value" class={"text-xl font-bold "+ink}>{formatBytes(runtime().memory)}</Text></View>
-    {desktop?<Button class={card+" "+line+" flex-none"} onPress={()=>go("connections")}><Label text="活动连接" glyph="connections"/><Text class={"font-bold "+accent}>{runtime().connections?.length??0}</Text></Button>:null}
+    <View testID="core-memory-card" class={card+" "+line+" flex-none"}><Label text="核心内存" glyph="memory"/><Text testID="core-memory-value" class={"text-xl font-bold "+ink}>{formatBytes(dashboardStats().memory)}</Text></View>
+    {desktop?<Button class={card+" "+line+" flex-none"} onPress={()=>go("connections")}><Label text="活动连接" glyph="connections"/><Text class={"font-bold "+accent}>{dashboardStats().connectionCount??0}</Text></Button>:null}
   </Scroll>;
 }
 function Proxies() {
-  return <ProxyPage mode={currentMode} groups={groups} running={()=>!!status().running} busy={busy} groupName={groupName} error={()=>runtime().proxyError} onRetry={()=>mutate("proxy-prepare")}
+  return <ProxyPage mode={currentMode} groups={groups} running={()=>!!status().running} busy={()=>busy()||proxiesLoading()} loading={proxiesLoading} groupName={groupName} error={()=>proxyError()} onRetry={()=>mutate("proxy-prepare")}
     onGroupChange={groupName.set} onSelect={(group,name)=>mutate("proxy-select",{group,name})} onDelay={group=>mutate("proxy-delay",{group})} onNodeDelay={(group,name)=>mutate("proxy-node-delay",{group,name})}
     onUnfix={group=>mutate("proxy-unfix",{group})} onOpenProfiles={()=>go("profiles")}/>;
 }
@@ -472,7 +561,7 @@ const requestProps={busy,mutate,command,onNotice:(value:string)=>notice.set(valu
 const toolProps:ToolProps={
   go,busy,running:()=>!!status().running,mode:currentMode,vpnConnected:()=>vpn().connected,
   systemProxy:()=>!!desktopState().proxy,tun:()=>!!status().tun||!!desktopState().tun,
-  port:()=>status().port,version:()=>runtime().version,animation:tabAnimation,
+  port:()=>status().port,version:()=>coreVersion(),animation:tabAnimation,
   setAnimation:value=>{tabAnimation.set(value);void Storage.setItem("tab-animation",value);},
   mutate,toggleVpn,toggleDesktop,appRouting:()=>go("access"),command,run
 };
@@ -553,7 +642,7 @@ function Screen(props: { value: Page }) {
     {!overlaysHeader()?heading():null}
     <PageChrome.Provider value={chrome}>
       <View class="flex-1 min-h-0">
-    {props.value === "dashboard" ? <Dashboard/> : props.value === "proxies" ? <Proxies/> : props.value === "profiles" ? <Profiles/> : props.value === "tools" ? <ToolsPage {...toolProps}/> : props.value === "connections" ? <RequestsPage {...requestProps} active={()=>page()==="connections"}/> : props.value === "logs" ? <LogsPage {...requestProps} logs={()=>runtime().logs??[]} active={()=>page()==="logs"}/> : props.value === "rules" ? <RulesPage {...toolProps}/> : props.value === "edit" ? <Edit/> : props.value === "access" ? <AccessPage {...accessProps} active={()=>page()==="access"}/> : <ToolSettingsPage {...toolProps} value={props.value}/>}
+    {props.value === "dashboard" ? <Dashboard/> : props.value === "proxies" ? <Proxies/> : props.value === "profiles" ? <Profiles/> : props.value === "tools" ? <ToolsPage {...toolProps}/> : props.value === "connections" ? <RequestsPage {...requestProps} active={()=>page()==="connections"}/> : props.value === "logs" ? <LogsPage {...requestProps} logs={logs} active={()=>page()==="logs"}/> : props.value === "rules" ? <RulesPage {...toolProps}/> : props.value === "edit" ? <Edit/> : props.value === "access" ? <AccessPage {...accessProps} active={()=>page()==="access"}/> : <ToolSettingsPage {...toolProps} value={props.value}/>}
       </View>
     </PageChrome.Provider>
     {overlaysHeader()?<View class="absolute top-0 left-0 right-0" style={{pointerEvents:"box-none",zIndex:10}}>{heading()}</View>:null}
@@ -580,7 +669,7 @@ function App() {
   return <View class="flex-1 bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
     <View class={wide() ? "flex-1 min-h-0 flex-row" : "flex-1 min-h-0"}>{wide() ? <Nav/> : null}
       <View class="flex-1 min-h-0 min-w-0 relative overflow-hidden" testID="page-stack">
-        <Each of={visited()} key={value => value}>
+        <Each of={mountedPages()} key={value => value}>
           {value => <View testID={"page-"+value()} class="absolute inset-0"
             accessibilityElementsHidden={value()!==page()} importantForAccessibility={value()===page()?"auto":"no-hide-descendants"}
             style={{display:visibleLayers().includes(value())?"flex":"none",opacity:getPageMotion(value()).opacity,transform:[{translateX:getPageMotion(value()).offset},{scale:getPageMotion(value()).scale}],pointerEvents:value()===page()?"auto":"none",paddingBottom:!wide()&&isTop(value())&&!preferences().floating?safeArea().bottom+62:0,zIndex:visibleLayers().indexOf(value())}}>

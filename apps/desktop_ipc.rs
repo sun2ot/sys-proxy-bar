@@ -9,20 +9,152 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, SyncSender},
-    thread,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+        Arc,
+    },
+    thread::{self, JoinHandle},
 };
 
 #[derive(Deserialize)]
 struct Call {
+    id: u64,
     name: String,
     data: Value,
+}
+
+struct Response {
+    id: u64,
+    snapshot: bool,
+    result: Result<Value, String>,
+}
+
+#[derive(Clone)]
+pub struct Reply {
+    id: u64,
+    snapshot: bool,
+    output: SyncSender<Response>,
+}
+
+impl Reply {
+    pub fn send(self, result: Result<Value, String>) -> Result<()> {
+        self.output
+            .try_send(Response {
+                id: self.id,
+                snapshot: self.snapshot,
+                result,
+            })
+            .map_err(|_| anyhow::anyhow!("Relay 界面响应队列不可用"))
+    }
 }
 
 pub struct Request {
     pub name: String,
     pub data: Value,
-    pub reply: SyncSender<Result<Value, String>>,
+    pub reply: Reply,
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// Each lane runs bounded work serially without blocking the tray or renderer.
+/// Closing prevents queued jobs from starting; the active normal operation is
+/// joined before restoring proxy state and stopping the core.
+pub struct Worker {
+    sender: Option<SyncSender<Work>>,
+    stopped: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub fn new(name: &str, capacity: usize) -> Result<Self> {
+        let (sender, receive) = mpsc::sync_channel::<Work>(capacity);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let cancellation = stopped.clone();
+        let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            for job in receive {
+                if cancellation.load(Ordering::Acquire) {
+                    break;
+                }
+                job();
+            }
+        })?;
+        Ok(Self {
+            sender: Some(sender),
+            stopped,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn submit(&self, job: impl FnOnce() + Send + 'static) -> Result<()> {
+        let sender = self.sender.as_ref().context("Relay 正在退出")?;
+        sender.try_send(Box::new(job)).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => anyhow::anyhow!("操作队列已满，请稍后重试"),
+            mpsc::TrySendError::Disconnected(_) => anyhow::anyhow!("操作服务已退出"),
+        })
+    }
+
+    pub fn submit_request(
+        &self,
+        request: Request,
+        execute: impl FnOnce(&Request) -> Result<Value> + Send + 'static,
+        finished: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let error_reply = request.reply.clone();
+        let submitted = self.submit(move || {
+            let result = execute(&request).map_err(|error| format!("{error:#}"));
+            let _ = request.reply.send(result);
+            finished();
+        });
+        if let Err(error) = submitted {
+            let _ = error_reply.send(Err(format!("{error:#}")));
+            return false;
+        }
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn cancellation(&self) -> Arc<AtomicBool> {
+        self.stopped.clone()
+    }
+
+    pub fn check_alive(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished()),
+            "Relay 操作线程异常退出"
+        );
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        self.sender.take();
+    }
+
+    pub fn join(&mut self) -> Result<()> {
+        self.close();
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| anyhow::anyhow!("Relay 操作线程异常退出"))?;
+        }
+        Ok(())
+    }
+
+    /// The core must permanently fence deferred commits before abandoning a
+    /// download that is already in progress. Process exit then ends that worker.
+    pub fn detach(&mut self) {
+        self.close();
+        self.thread.take();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
 }
 
 pub struct DesktopUi {
@@ -93,9 +225,34 @@ impl DesktopUi {
         self.children.push(child);
         // NSH's own single-instance handling focuses the previous window when
         // another tray activation launches the runner again.
+        // The bundled renderer permits up to sixteen outstanding requests.
+        // Read and write independently so deferred I/O cannot head-of-line
+        // block a later snapshot. Replies carry the requesting call's ID.
+        let (responses, receive) = mpsc::sync_channel::<Response>(16);
+        thread::spawn(move || {
+            let mut snapshot_logged = false;
+            for response in receive {
+                let mut result = json!({"id": response.id});
+                match response.result {
+                    Ok(value) => result["result"] = value,
+                    Err(error) => result["error"] = Value::String(error),
+                }
+                if serde_json::to_writer(&mut output, &result).is_err()
+                    || output
+                        .write_all(b"\n")
+                        .and_then(|_| output.flush())
+                        .is_err()
+                {
+                    break;
+                }
+                if !snapshot_logged && response.snapshot && result.get("result").is_some() {
+                    let _ = writeln!(status_log, "Relay UI host snapshot ready");
+                    snapshot_logged = true;
+                }
+            }
+        });
         thread::spawn(move || {
             let mut input = BufReader::new(input);
-            let mut snapshot_logged = false;
             loop {
                 let mut line = String::new();
                 match (&mut input).take(26_000_001).read_line(&mut line) {
@@ -106,33 +263,17 @@ impl DesktopUi {
                 let Ok(call) = serde_json::from_str::<Call>(&line) else {
                     break;
                 };
-                let is_snapshot =
-                    call.name == "client.command" && call.data["command"] == "snapshot";
-                let (reply, response) = mpsc::sync_channel(1);
+                let snapshot = call.name == "client.command" && call.data["command"] == "snapshot";
                 if !dispatch(Request {
                     name: call.name,
                     data: call.data,
-                    reply,
+                    reply: Reply {
+                        id: call.id,
+                        snapshot,
+                        output: responses.clone(),
+                    },
                 }) {
                     break;
-                }
-                let result = match response.recv() {
-                    Ok(Ok(value)) => json!({"result": value}),
-                    Ok(Err(error)) => json!({"error": error}),
-                    Err(_) => break,
-                };
-                if serde_json::to_writer(&mut output, &result).is_err()
-                    || output
-                        .write_all(b"\n")
-                        .and_then(|_| output.flush())
-                        .is_err()
-                {
-                    break;
-                }
-                if !snapshot_logged && is_snapshot && result.get("result").is_some() {
-                    // Record only the successful handshake, never its content.
-                    let _ = writeln!(status_log, "Relay UI host snapshot ready");
-                    snapshot_logged = true;
                 }
             }
         });
@@ -284,9 +425,9 @@ mod tests {
         fs::write(
             &executable,
             r#"#!/bin/sh
-printf '%s\n' '{"name":"client.command","data":{"command":"snapshot"}}'
+printf '%s\n' '{"id":1,"name":"client.command","data":{"command":"snapshot"}}'
 IFS= read -r first || exit 1
-printf '%s\n' '{"name":"desktop.toggle-tun","data":{}}'
+printf '%s\n' '{"id":2,"name":"desktop.toggle-tun","data":{}}'
 IFS= read -r second || exit 1
 printf '%s\n%s\n' "$first" "$second" > "$0.response"
 "#,
@@ -314,10 +455,107 @@ printf '%s\n%s\n' "$first" "$second" > "$0.response"
         assert_eq!(
             messages,
             [
-                json!({"result": {"running": true}}),
-                json!({"error": "授权已取消"})
+                json!({"id":1,"result": {"running": true}}),
+                json!({"id":2,"error": "授权已取消"})
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn native_pipes_allow_snapshot_to_complete_before_deferred_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("ui-fixture");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+printf '%s\n' '{"id":1,"name":"client.command","data":{"command":"slow"}}' '{"id":2,"name":"client.command","data":{"command":"snapshot"}}'
+IFS= read -r first || exit 1
+IFS= read -r second || exit 1
+printf '%s\n%s\n' "$first" "$second" > "$0.response"
+"#,
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let mut ui = DesktopUi::new(executable.clone(), dir.path().join("ui-startup.log"))?;
+        use std::{
+            sync::Mutex,
+            time::{Duration, Instant},
+        };
+        let normal = Worker::new("fixture-normal", 2)?;
+        let deferred = Worker::new("fixture-deferred", 2)?;
+        let (released, waiting) = mpsc::sync_channel::<()>(1);
+        let waiting = Arc::new(Mutex::new(waiting));
+        ui.open(move |request| {
+            if request.data["command"] == "slow" {
+                let waiting = waiting.clone();
+                return deferred.submit_request(
+                    request,
+                    move |_| {
+                        waiting
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(2))?;
+                        Ok(json!("slow"))
+                    },
+                    || {},
+                );
+            }
+            let released = released.clone();
+            normal.submit_request(
+                request,
+                |_| Ok(json!("snapshot")),
+                move || {
+                    let _ = released.send(());
+                },
+            )
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = ui.children[0].try_wait()? {
+                assert!(status.success());
+                break;
+            }
+            if Instant::now() >= deadline {
+                ui.shutdown()?;
+                anyhow::bail!("native pipe did not deliver both correlated replies");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let responses = fs::read_to_string(executable.with_extension("response"))?;
+        let actual: Vec<Value> = responses
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(
+            actual,
+            [
+                json!({"id":2,"result":"snapshot"}),
+                json!({"id":1,"result":"slow"})
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn worker_queue_is_bounded_and_does_not_execute_pending_jobs_after_close() -> Result<()> {
+        use std::time::Duration;
+        let mut worker = Worker::new("test-worker", 1)?;
+        let (started, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        worker.submit(move || {
+            started.send(()).unwrap();
+            blocked.recv().unwrap();
+        })?;
+        waiting.recv_timeout(Duration::from_secs(2))?;
+        let (ran, should_not_run) = mpsc::channel();
+        worker.submit(move || {
+            let _ = ran.send(());
+        })?;
+        assert!(worker.submit(|| {}).is_err());
+        worker.close();
+        release.send(())?;
+        worker.join()?;
+        assert!(should_not_run.try_recv().is_err());
         Ok(())
     }
 }

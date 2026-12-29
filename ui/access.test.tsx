@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 type Policy = {enabled:boolean;preferredMode:"ALLOW"|"EXCLUDE";allowed:string[];excluded:string[]};
-function fixture() {
+function fixture(unavailable: string[] = []) {
   let state:Policy={enabled:false,preferredMode:"EXCLUDE",allowed:["com.fixture.browser"],excluded:[]};
   const saves:Policy[]=[];
   const classes:string[][]=[];
@@ -18,9 +18,9 @@ function fixture() {
       if(req.command==="exit-ip")return {ip:"198.51.100.1",countryCode:"US",country:"美国",route:"mihomo"};
       return snapshot();
     },
-    "vpn.state":()=>({connected:false,state:"off"}),
+    "vpn.state":()=>({connected:true,state:"connected"}),
     "app-routing.read":()=>({...state,apps,permissionGranted:true}),
-    "app-routing.save":(data:unknown)=>{state=JSON.parse(JSON.stringify(data)) as Policy;saves.push(state);return state;},
+    "app-routing.save":(data:unknown)=>{state=JSON.parse(JSON.stringify(data)) as Policy;saves.push(state);return {...state,unavailable};},
     "app-routing.classify":(data:unknown)=>{
       const result=(data as {packages:string[]}).packages;
       classes.push(result);
@@ -87,4 +87,26 @@ test("access control compact search, source filters, smart selection and no auto
   expect(host.saves.length).toBe(0);
   await app.press("label:保存访问控制");
   expect(host.saves[0]).toEqual({enabled:true,preferredMode:"EXCLUDE",allowed:["com.fixture.browser","com.fixture.notes","com.fixture.system"],excluded:["com.fixture.chat"]});
+});
+
+test("adding an app to a running VPN allow-list saves both apps and shows unapplied packages",async()=>{
+  const host=fixture(["com.fixture.chat"]);
+  const app=await open("./native.tsx",{platform:"android",width:393,height:850,reducedMotion:true,host:{handlers:host.handlers}});
+  await app.press("label:工具");
+  await app.press("label:访问控制");
+  await app.waitFor("text:浏览器");
+  await app.press("text:开启");
+  await app.press("label:访问控制选项");
+  await app.press("text:设置");
+  await app.press("text:白名单模式");
+  await app.waitFor("text:已选 1");
+  await app.press("id:access-app-com.fixture.chat");
+  await app.waitFor("text:已选 2");
+  expect(host.saves.length).toBe(0);
+  await app.press("label:保存访问控制");
+  expect(host.saves[0]).toEqual({enabled:true,preferredMode:"ALLOW",allowed:["com.fixture.browser","com.fixture.chat"],excluded:[]});
+  await app.waitFor("text:已保存，1 个未安装或不可见的应用未参与代理");
+  await app.press("label:返回");
+  await app.press("label:访问控制");
+  await app.waitFor("text:已选 2");
 });

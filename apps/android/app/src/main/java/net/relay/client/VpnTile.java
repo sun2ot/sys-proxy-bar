@@ -58,8 +58,8 @@ public final class VpnTile extends TileService {
         break;
       default:
         tile.setState(Tile.STATE_INACTIVE);
-        tile.setIcon(Icon.createWithResource(this, Client.lastError.isEmpty() ? R.drawable.ic_stat_relay_disconnected : R.drawable.ic_stat_relay_error));
-        tile.setSubtitle(Client.lastError.isEmpty() ? "已断开" : "请打开 Relay 检查");
+        tile.setIcon(Icon.createWithResource(this, !Client.hasError() ? R.drawable.ic_stat_relay_disconnected : R.drawable.ic_stat_relay_error));
+        tile.setSubtitle(!Client.hasError() ? "已断开" : "请打开 Relay 检查");
     }
     tile.updateTile();
   }

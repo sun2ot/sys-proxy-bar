@@ -1,9 +1,42 @@
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
 use serde_yaml::{Mapping, Value};
+use std::net::IpAddr;
+
+pub(crate) fn parse_mapping(raw: &str) -> Result<Mapping> {
+    let mut doc: Value = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
+    // Resolve aliases' merge sources before their parents. yaml_serde's
+    // apply_merge traverses top-down; a nested << source can otherwise leave
+    // another unresolved merge key in a managed listener or provider map.
+    fn merge(node: &mut Value) -> Result<()> {
+        match node {
+            Value::Mapping(map) => {
+                for value in map.values_mut() {
+                    merge(value)?;
+                }
+                if map.contains_key("<<") {
+                    node.apply_merge().context("YAML 合并键无效")?;
+                }
+            }
+            Value::Sequence(items) => {
+                for value in items {
+                    merge(value)?;
+                }
+            }
+            Value::Tagged(tagged) => merge(&mut tagged.value)?,
+            _ => (),
+        }
+        Ok(())
+    }
+    merge(&mut doc)?;
+    match doc {
+        Value::Mapping(doc) => Ok(doc),
+        _ => anyhow::bail!("需要 Mihomo YAML 配置或节点列表"),
+    }
+}
 
 pub fn mixed_port(raw: &str) -> Result<Option<u16>> {
-    let doc: Mapping = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
+    let doc = parse_mapping(raw)?;
     let value = doc.get("mixed-port").or_else(|| doc.get("port"));
     let Some(value) = value else {
         return Ok(None);
@@ -48,7 +81,7 @@ pub fn render_with_network(
     mode: Option<&str>,
     network: &crate::NetworkSettings,
 ) -> Result<String> {
-    let mut doc: Mapping = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
+    let mut doc = parse_mapping(raw)?;
     ensure!(
         [
             "proxies",
@@ -65,10 +98,19 @@ pub fn render_with_network(
         "external-controller-unix",
         "external-controller-pipe",
         "external-controller-tls",
+        "external-controller-routing-mark",
+        "external-doh-server",
         "external-ui-name",
+        "external-ui",
+        "external-ui-url",
         "authentication",
         "lan-allowed-ips",
+        "lan-disallowed-ips",
         "skip-auth-prefixes",
+        // Relay owns the TUN and system routing lifecycle. These independent
+        // server/routing modes would otherwise bypass the selected UI state.
+        "iptables",
+        "ebpf",
     ] {
         doc.remove(key);
     }
@@ -97,15 +139,17 @@ pub fn render_with_network(
     let managed: Mapping = serde_yaml::from_value(serde_yaml::to_value(json!({
         "mixed-port":port, "port":0, "socks-port":0,"redir-port":0,"tproxy-port":0,
         "allow-lan":false,"bind-address":"127.0.0.1","external-controller":format!("127.0.0.1:{controller}"),
-        "secret":secret,"external-ui":"ui",
-        "external-ui-url":"https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip",
-        "external-controller-cors":{"allow-origins":[]}
+        "secret":secret,
+        "external-controller-cors":{"allow-origins":[],"allow-private-network":false}
     }))?)?;
     doc.extend(managed);
-    #[cfg(target_os = "android")]
+    #[cfg(all(feature = "legacy-web", any(windows, target_os = "linux")))]
     {
-        doc.remove("external-ui");
-        doc.remove("external-ui-url");
+        doc.insert("external-ui".into(), "ui".into());
+        doc.insert(
+            "external-ui-url".into(),
+            "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip".into(),
+        );
     }
     // Relay owns the proxy picker; preserve explicit group selections when the
     // Android CMFA core restarts for a mode or VPN change, without editing YAML.
@@ -115,6 +159,11 @@ pub fn render_with_network(
         .as_mapping_mut()
         .context("profile 应为映射")?;
     profile.insert("store-selected".into(), true.into());
+    // The Android VPN can replace its interface and core while applications
+    // still hold valid fake-IP DNS answers. Respect an explicit privacy opt-out.
+    if tun && fd.is_some() {
+        profile.entry("store-fake-ip".into()).or_insert(true.into());
+    }
     if let Some(mode) = mode {
         doc.insert("mode".into(), mode.into());
     }
@@ -173,13 +222,226 @@ pub fn render_with_network(
     }
     network.apply(&mut doc, options, fd.is_some())?;
     doc.insert("tun".into(), tunnel);
+    local_listeners(&mut doc)?;
+    validate_provider_cache_paths(&doc)?;
     Ok(serde_yaml::to_string(&doc)?)
+}
+
+// Mihomo's individual listeners do not use the global allow-lan/bind-address
+// settings. In particular, an omitted listener address defaults to 0.0.0.0.
+fn local_listeners(doc: &mut Mapping) -> Result<()> {
+    // Legacy packed server URLs support comma-separated hosts in Mihomo.
+    // Keep explicitly loopback-only servers, never a profile-selected public
+    // address or wildcard that bypasses Relay's global allow-lan=false.
+    for key in ["ss-config", "vmess-config"] {
+        let local = doc.get(key).and_then(Value::as_str).is_some_and(|url| {
+            let Some((_, authority)) = url.split_once("://") else {
+                return false;
+            };
+            let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+            let hosts = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, hosts)| hosts);
+            hosts.split(',').all(|host| {
+                host.parse::<std::net::SocketAddr>()
+                    .is_ok_and(|addr| addr.ip().is_loopback())
+            })
+        });
+        if !local {
+            doc.remove(key);
+        }
+    }
+    if let Some(tuic) = doc.get_mut("tuic-server").and_then(Value::as_mapping_mut) {
+        match tuic
+            .get_mut("listen")
+            .and_then(|listen| listen.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+        {
+            Some(listen) => {
+                let addresses = listen
+                    .split(',')
+                    .map(loopback_socket)
+                    .collect::<Result<Vec<_>>>()?;
+                tuic.insert("listen".into(), addresses.join(",").into());
+            }
+            None => {
+                tuic.insert("enable".into(), false.into());
+            }
+        }
+    }
+    if let Some(listeners) = doc.get_mut("listeners").and_then(Value::as_sequence_mut) {
+        listeners.retain(|listener| listener.get("type").and_then(Value::as_str) != Some("tun"));
+        for listener in listeners {
+            let fields = listener.as_mapping_mut().context("监听器应为映射")?;
+            let address = fields.entry("listen".into()).or_insert("127.0.0.1".into());
+            let host = match address {
+                Value::Null => "",
+                Value::String(host) => host.as_str(),
+                _ => anyhow::bail!("监听地址应为 IP 地址"),
+            };
+            if host.is_empty() || host == "*" || host.eq_ignore_ascii_case("localhost") {
+                *address = "127.0.0.1".into();
+                continue;
+            }
+            let ip: IpAddr = host.parse().context("监听地址应为 IP 地址")?;
+            *address = loopback_address(ip).to_string().into();
+        }
+    }
+    if let Some(dns) = doc.get_mut("dns").and_then(Value::as_mapping_mut) {
+        if let Some(listen) = dns.get_mut("listen") {
+            let address = listen.as_str().context("DNS 监听地址无效")?;
+            if !address.is_empty() {
+                *listen = loopback_socket(address)?.into();
+            }
+        }
+    }
+    if let Some(tunnels) = doc.get_mut("tunnels").and_then(Value::as_sequence_mut) {
+        for tunnel in tunnels {
+            if let Some(fields) = tunnel.as_mapping_mut() {
+                let listen = fields.get_mut("address").context("隧道缺少监听地址")?;
+                *listen = loopback_socket(listen.as_str().context("隧道监听地址无效")?)?.into();
+                continue;
+            }
+            let mut parts = tunnel
+                .as_str()
+                .context("隧道配置无效")?
+                .split(',')
+                .map(str::trim)
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            ensure!(matches!(parts.len(), 3 | 4), "隧道配置无效");
+            parts[1] = loopback_socket(&parts[1])?;
+            *tunnel = parts.join(",").into();
+        }
+    }
+    Ok(())
+}
+
+fn loopback_socket(address: &str) -> Result<String> {
+    let (host, port) = address
+        .trim()
+        .rsplit_once(':')
+        .context("监听地址缺少端口")?;
+    let port: u16 = port.parse().context("监听端口无效")?;
+    let ip = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
+    Ok(std::net::SocketAddr::new(loopback_address(ip), port).to_string())
+}
+
+fn loopback_address(ip: IpAddr) -> IpAddr {
+    match ip {
+        ip if ip.is_loopback() => ip,
+        IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        IpAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+    }
+}
+
+// An HTTP provider writes its response to `path`. Never let a downloaded
+// subscription replace Relay's settings, binaries, runtime or dashboard.
+fn validate_provider_cache_paths(doc: &Mapping) -> Result<()> {
+    for key in ["proxy-providers", "rule-providers"] {
+        let Some(providers) = doc.get(key).and_then(Value::as_mapping) else {
+            continue;
+        };
+        for provider in providers.values() {
+            if provider.get("type").and_then(Value::as_str) != Some("http") {
+                continue;
+            }
+            let Some(path) = provider
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+            else {
+                continue; // mihomo uses its URL-derived cache path by default
+            };
+            let parts = path
+                .split(['/', '\\'])
+                .filter(|part| !part.is_empty() && *part != ".")
+                .collect::<Vec<_>>();
+            ensure!(
+                !path.starts_with(['/', '\\'])
+                    && !parts.is_empty()
+                    && parts.iter().all(|part| {
+                        *part != ".." && !part.contains(':') && !part.ends_with(['.', ' '])
+                    }),
+                "HTTP 提供者缓存必须使用安全的相对路径"
+            );
+            let root = parts[0].to_ascii_lowercase();
+            let short_name_alias = root
+                .split('.')
+                .next()
+                .and_then(|part| part.rsplit_once('~'))
+                .is_some_and(|(_, suffix)| {
+                    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                });
+            ensure!(
+                !(root.starts_with("core-") && root.ends_with(".exe"))
+                    && !short_name_alias
+                    && !matches!(
+                        root.as_str(),
+                        "ui" | "client.lock"
+                            | "core.current"
+                            | "cache.db"
+                            | "cache.db-shm"
+                            | "cache.db-wal"
+                            | "system-dns.txt"
+                            | "system-dns.txt.bak"
+                            | "system-dns.txt.new"
+                            | "mihomo"
+                            | "mihomo.exe"
+                            | "mihomo.log"
+                            | "mihomo-preview.log"
+                            | "profile.json"
+                            | "profiles.json"
+                            | "runtime.yaml"
+                            | "preview.yaml"
+                            | "config.yaml"
+                            | "ports.json"
+                            | "network.json"
+                            | "dns-overrides.json"
+                            | "system-proxy.json"
+                            | "sync.json"
+                            | "ui-startup.log"
+                            | "geoip.dat"
+                            | "geosite.dat"
+                            | "country.mmdb"
+                            | "geolite2-asn.mmdb"
+                            | "bundle.mrs"
+                    ),
+                "HTTP 提供者缓存不能覆盖 Relay 自有文件：{path}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{mixed_port, render};
     use serde_yaml::Value;
+
+    #[test]
+    fn external_ui_is_opt_in_and_cannot_be_reenabled_by_subscription() {
+        let raw = "rules: ['MATCH,DIRECT']\nexternal-ui: outside\nexternal-ui-url: https://example.invalid/panel.zip\n";
+        let config: Value =
+            serde_yaml::from_str(&render(raw, 19090, 17890, "fixture", false, None, None).unwrap())
+                .unwrap();
+        if cfg!(all(
+            feature = "legacy-web",
+            any(windows, target_os = "linux")
+        )) {
+            assert_eq!(config["external-ui"], "ui");
+            assert_eq!(
+                config["external-ui-url"],
+                "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"
+            );
+            return;
+        }
+        assert!(config.get("external-ui").is_none());
+        assert!(config.get("external-ui-url").is_none());
+    }
 
     #[test]
     fn reads_explicit_proxy_port() {
@@ -191,6 +453,190 @@ mod tests {
         assert_eq!(mixed_port("rules: []").unwrap(), None);
         assert!(mixed_port("mixed-port: 0\nrules: []").is_err());
         assert!(mixed_port("mixed-port: '7890'\nrules: []").is_err());
+    }
+
+    #[test]
+    fn merged_mihomo_config_keeps_types_and_resolves_nested_inheritance_before_security() {
+        let raw = r#"# original profile with aliases and inherited settings
+x-listener: &listener {type: socks, listen: '0.0.0.0', port: 8090}
+x-base: &base
+  mixed-port: 17890
+  iptables: {enable: true}
+  dns: {enable: true, listen: '0.0.0.0:1053', nameserver: [1.1.1.1]}
+  listeners: [{<<: *listener, name: extra}]
+  rules: ['MATCH,DIRECT']
+  experimental: {dialer-ip4p-convert: false}
+x-layer: &layer {<<: *base, mode: rule}
+x-override: &override {mixed-port: 17891, mode: direct}
+<<: [*layer, *override]
+x-tag: !fixture value
+proxies:
+  - {name: direct, type: direct, interface-name: '0012', tfo: false, routing-mark: 12}
+"#;
+        assert_eq!(mixed_port(raw).unwrap(), Some(17890));
+        let config: Value =
+            serde_yaml::from_str(&render(raw, 19090, 17890, "fixture", false, None, None).unwrap())
+                .unwrap();
+        assert!(config.get("<<").is_none());
+        assert!(config.get("iptables").is_none());
+        assert_eq!(config["mode"], "rule");
+        assert_eq!(config["dns"]["enable"].as_bool(), Some(true));
+        assert_eq!(config["dns"]["listen"], "127.0.0.1:1053");
+        assert_eq!(config["listeners"][0]["listen"], "127.0.0.1");
+        assert_eq!(config["listeners"][0]["port"].as_u64(), Some(8090));
+        assert_eq!(
+            config["proxies"][0]["interface-name"].as_str(),
+            Some("0012")
+        );
+        assert_eq!(config["proxies"][0]["routing-mark"].as_u64(), Some(12));
+        assert_eq!(config["proxies"][0]["tfo"].as_bool(), Some(false));
+        assert!(matches!(config["x-tag"], Value::Tagged(_)));
+
+        let provider = r#"
+x-cache: &cache {type: http, path: runtime.yaml}
+x-provider: &provider {<<: *cache, url: 'https://example.invalid/feed'}
+rules: ['MATCH,DIRECT']
+rule-providers:
+  unsafe: {<<: *provider, behavior: domain}
+"#;
+        assert!(render(provider, 19090, 17890, "fixture", false, None, None).is_err());
+        assert!(super::parse_mapping("rules: ['MATCH,DIRECT']\nx: &cycle [*cycle]").is_err());
+    }
+
+    #[test]
+    fn downloaded_config_cannot_expose_unmanaged_listeners_or_tun() {
+        let raw = r#"
+rules: ['MATCH,DIRECT']
+allow-lan: true
+bind-address: '*'
+external-controller-unix: /tmp/unprotected.sock
+external-controller-pipe: '\\.\pipe\unprotected'
+external-controller-cors: { allow-origins: ['*'], allow-private-network: true }
+external-doh-server: /dns-query
+ss-config: dangerous
+vmess-config: dangerous
+tuic-server: { enable: true, listen: '0.0.0.0:8096' }
+iptables: { enable: true }
+listeners:
+  - {name: default, type: socks, port: 8090}
+  - {name: wildcard, type: http, port: 8091, listen: '0.0.0.0'}
+  - {name: ipv6, type: mixed, port: 8092, listen: '::'}
+  - {name: explicit, type: socks, port: 8093, listen: '127.0.0.2'}
+  - {name: localhost, type: socks, port: 8097, listen: localhost}
+  - {name: extraTun, type: tun, auto-route: true}
+tunnels:
+  - 'tcp,0.0.0.0:8094,example.com:443,DIRECT'
+  - {network: [udp], address: '[::]:8095', target: 'example.com:53', proxy: DIRECT}
+dns: { enable: true, listen: '0.0.0.0:1053', nameserver: [1.1.1.1] }
+"#;
+        let config: Value =
+            serde_yaml::from_str(&render(raw, 19090, 17890, "fixture", false, None, None).unwrap())
+                .unwrap();
+        assert_eq!(config["allow-lan"], false);
+        assert_eq!(config["bind-address"], "127.0.0.1");
+        assert_eq!(config["external-controller"], "127.0.0.1:19090");
+        assert_eq!(
+            config["external-controller-cors"]["allow-private-network"],
+            false
+        );
+        assert_eq!(
+            config["external-controller-cors"]["allow-origins"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            0
+        );
+        for key in [
+            "external-controller-unix",
+            "external-controller-pipe",
+            "external-doh-server",
+            "ss-config",
+            "vmess-config",
+            "iptables",
+        ] {
+            assert!(config.get(key).is_none(), "{key}");
+        }
+        assert_eq!(config["tun"]["enable"], false);
+        assert_eq!(config["listeners"].as_sequence().unwrap().len(), 5);
+        assert_eq!(config["listeners"][0]["listen"], "127.0.0.1");
+        assert_eq!(config["listeners"][1]["listen"], "127.0.0.1");
+        assert_eq!(config["listeners"][2]["listen"], "::1");
+        assert_eq!(config["listeners"][3]["listen"], "127.0.0.2");
+        assert_eq!(config["listeners"][4]["listen"], "127.0.0.1");
+        assert_eq!(
+            config["tunnels"][0],
+            "tcp,127.0.0.1:8094,example.com:443,DIRECT"
+        );
+        assert_eq!(config["tunnels"][1]["address"], "[::1]:8095");
+        assert_eq!(config["dns"]["listen"], "127.0.0.1:1053");
+        assert_eq!(config["tuic-server"]["listen"], "127.0.0.1:8096");
+        let legacy: Value = serde_yaml::from_str(&render(
+            "rules: ['MATCH,DIRECT']\nss-config: 'ss://aes-128-gcm:fixture@127.0.0.1:8090'\nvmess-config: 'vmess://fixture:fixture@127.0.0.1:8091,[::1]:8092'",
+            19090, 17890, "fixture", false, None, None).unwrap()).unwrap();
+        assert_eq!(
+            legacy["ss-config"],
+            "ss://aes-128-gcm:fixture@127.0.0.1:8090"
+        );
+        assert_eq!(
+            legacy["vmess-config"],
+            "vmess://fixture:fixture@127.0.0.1:8091,[::1]:8092"
+        );
+    }
+
+    #[test]
+    fn http_providers_cannot_overwrite_app_state_or_escape_data_directory() {
+        let config_for = |key: &str, path: &str| {
+            serde_yaml::to_string(&serde_json::json!({
+                "rules": ["MATCH,DIRECT"],
+                (key): {"feed": {"type":"http", "url":"https://example.invalid/feed", "path":path}}
+            }))
+            .unwrap()
+        };
+        for key in ["proxy-providers", "rule-providers"] {
+            for path in [
+                "./runtime.yaml",
+                "PROFILES.JSON",
+                "ui/index.html",
+                "core-abc.exe",
+                "../other",
+                "/tmp/other",
+                "C:\\Windows\\other",
+                "\\\\server\\share",
+                "rules/../../other",
+                "network.json.",
+                "PROFIL~1.JSO",
+            ] {
+                assert!(
+                    render(
+                        &config_for(key, path),
+                        19090,
+                        17890,
+                        "fixture",
+                        false,
+                        None,
+                        None
+                    )
+                    .is_err(),
+                    "{key}: {path}"
+                );
+            }
+            for path in ["", "./rules-one.yaml", "providers/group/list.yaml"] {
+                let rendered: Value = serde_yaml::from_str(
+                    &render(
+                        &config_for(key, path),
+                        19090,
+                        17890,
+                        "fixture",
+                        false,
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(rendered[key]["feed"]["path"], path);
+            }
+        }
     }
 
     #[test]
@@ -229,6 +675,23 @@ mod tests {
         assert_eq!(config["tun"]["stack"], "gvisor");
         assert_eq!(config["tun"]["mtu"], 1500);
         assert_eq!(config["dns"]["enable"], true);
+        assert_eq!(config["profile"]["store-fake-ip"], true);
+    }
+
+    #[test]
+    fn fake_ip_persistence_defaults_only_for_android_vpn_and_honors_opt_out() {
+        let yaml = "profile: {store-fake-ip: false}\nrules: ['MATCH,DIRECT']";
+        let android: Value =
+            serde_yaml::from_str(&render(yaml, 19090, 17890, "", true, Some(42), None).unwrap())
+                .unwrap();
+        assert_eq!(android["profile"]["store-fake-ip"], false);
+        let yaml = "rules: ['MATCH,DIRECT']";
+        for (tun, fd) in [(true, None), (false, None)] {
+            let config: Value =
+                serde_yaml::from_str(&render(yaml, 19090, 17890, "", tun, fd, None).unwrap())
+                    .unwrap();
+            assert!(config["profile"].get("store-fake-ip").is_none());
+        }
     }
 
     #[test]

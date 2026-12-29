@@ -1,8 +1,14 @@
-use crate::{atomic_write, Engine};
+use crate::{DownloadPlan, Engine};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::Path, time::Duration};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempfile::NamedTempFile;
 
 #[derive(Clone, Copy)]
 struct Asset {
@@ -49,14 +55,43 @@ fn path(dir: &Path, asset: Asset) -> std::path::PathBuf {
     dir.join(asset.filename)
 }
 
-fn read_response(response: ureq::Response) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_ASSET_SIZE + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_ASSET_SIZE, "Geo 资源超过大小限制");
-    Ok(bytes)
+fn stage_copy(mut source: impl Read, dir: &Path) -> Result<NamedTempFile> {
+    let mut file = NamedTempFile::new_in(dir)?;
+    std::io::copy(&mut source, &mut file)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn stage_verified(source: impl Read, expected: &str, dir: &Path) -> Result<NamedTempFile> {
+    let mut file = NamedTempFile::new_in(dir)?;
+    let mut source = source.take(MAX_ASSET_SIZE + 1);
+    let mut digest = Sha256::new();
+    let mut size = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let bytes = source.read(&mut buffer)?;
+        if bytes == 0 {
+            break;
+        }
+        size += bytes as u64;
+        ensure!(size <= MAX_ASSET_SIZE, "Geo 资源超过大小限制");
+        digest.update(&buffer[..bytes]);
+        file.write_all(&buffer[..bytes])?;
+    }
+    ensure!(size > 0, "Geo 资源为空");
+    ensure!(
+        format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected),
+        "Geo 资源校验失败"
+    );
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn read_checksum(response: impl Read) -> Result<String> {
+    let mut text = String::new();
+    response.take(4097).read_to_string(&mut text)?;
+    ensure!(text.len() <= 4096, "Geo 校验文件超过大小限制");
+    Ok(checksum(&text)?.to_owned())
 }
 
 fn checksum(text: &str) -> Result<&str> {
@@ -82,11 +117,42 @@ pub fn install_geo_resources(source: &Path, target: &Path) -> Result<()> {
         if !bundled.is_file() {
             continue;
         }
-        let bytes = fs::read(bundled)?;
-        ensure!(!bytes.is_empty(), "内置 Geo 资源为空：{}", asset.filename);
-        atomic_write(&destination, &bytes)?;
+        let bundled = fs::File::open(bundled)?;
+        ensure!(
+            bundled.metadata()?.len() > 0,
+            "内置 Geo 资源为空：{}",
+            asset.filename
+        );
+        stage_copy(bundled, target)?.persist(destination)?;
     }
     Ok(())
+}
+
+pub(super) struct GeoDownload {
+    selected: Vec<Asset>,
+    dir: PathBuf,
+}
+
+pub(super) struct StagedGeo(Vec<(Asset, NamedTempFile)>);
+
+impl GeoDownload {
+    pub(super) fn fetch(self, plan: &DownloadPlan) -> Result<StagedGeo> {
+        let mut downloaded = Vec::with_capacity(self.selected.len());
+        for asset in self.selected {
+            let base = format!("{BASE_URL}/{}", asset.remote);
+            let response = plan.fetch(
+                &format!("{base}.sha256sum"),
+                "relay-client",
+                Duration::from_secs(30),
+            )?;
+            let expected = read_checksum(plan.reader(response.into_reader()))?;
+            let response = plan.fetch(&base, "relay-client", Duration::from_secs(180))?;
+            let file = stage_verified(plan.reader(response.into_reader()), &expected, &self.dir)
+                .with_context(|| format!("Geo 资源更新失败：{}", asset.filename))?;
+            downloaded.push((asset, file));
+        }
+        Ok(StagedGeo(downloaded))
+    }
 }
 
 impl Engine {
@@ -106,52 +172,49 @@ impl Engine {
         Ok(json!({"resources": resources}))
     }
 
-    pub(crate) fn geo_update(&mut self, id: Option<&str>) -> Result<Value> {
+    pub(super) fn prepare_geo_download(&self, id: Option<&str>) -> Result<GeoDownload> {
         let selected = match id {
             Some(id) => vec![asset(id)?],
             None => ASSETS.to_vec(),
         };
-        let mut previous = Vec::with_capacity(selected.len());
-        let mut downloaded = Vec::with_capacity(selected.len());
-        for asset in selected {
-            let destination = path(&self.dir, asset);
-            let old = match fs::read(&destination) {
-                Ok(bytes) => Some(bytes),
+        Ok(GeoDownload {
+            selected,
+            dir: self.dir.clone(),
+        })
+    }
+
+    pub(crate) fn geo_update(&mut self, id: Option<&str>) -> Result<Value> {
+        let gate = self.deferred_gate.clone();
+        let _slot = gate
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("另一个在线任务正在进行"))?;
+        let pending = self.prepare_geo_download(id)?;
+        let plan = self.download_plan()?;
+        let downloaded = pending.fetch(&plan)?;
+        self.validate_download(&plan)?;
+        self.commit_geo_download(downloaded)
+    }
+
+    pub(super) fn commit_geo_download(&mut self, downloaded: StagedGeo) -> Result<Value> {
+        let mut previous = Vec::with_capacity(downloaded.0.len());
+        // Capture the immediately preceding resource set, only after all downloads
+        // have succeeded and the calling route has been revalidated.
+        for (asset, _) in &downloaded.0 {
+            let destination = path(&self.dir, *asset);
+            let old = match fs::File::open(&destination) {
+                Ok(file) => Some(stage_copy(file, &self.dir)?),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error.into()),
             };
-            let base = format!("{BASE_URL}/{}", asset.remote);
-            let expected = checksum(
-                &self
-                    .download(&format!("{base}.sha256sum"))?
-                    .set("User-Agent", "relay-client")
-                    .timeout(Duration::from_secs(30))
-                    .call()?
-                    .into_string()?,
-            )?
-            .to_owned();
-            let bytes = read_response(
-                self.download(&base)?
-                    .set("User-Agent", "relay-client")
-                    .timeout(Duration::from_secs(180))
-                    .call()?,
-            )?;
-            ensure!(
-                format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&expected),
-                "Geo 资源校验失败：{}",
-                asset.filename
-            );
-            previous.push((asset, old));
-            downloaded.push((asset, bytes));
+            previous.push((*asset, old));
         }
-
         let was_running = self.running();
         let applied = (|| -> Result<()> {
             if was_running {
                 self.stop();
             }
-            for (asset, bytes) in &downloaded {
-                atomic_write(&path(&self.dir, *asset), bytes)?;
+            for (asset, file) in downloaded.0 {
+                file.persist(path(&self.dir, asset))?;
             }
             if was_running {
                 self.start()?;
@@ -160,10 +223,12 @@ impl Engine {
         })();
         if let Err(error) = applied {
             let rollback = (|| -> Result<()> {
-                for (asset, old) in &previous {
-                    let destination = path(&self.dir, *asset);
+                for (asset, old) in previous {
+                    let destination = path(&self.dir, asset);
                     match old {
-                        Some(bytes) => atomic_write(&destination, bytes)?,
+                        Some(file) => {
+                            file.persist(destination)?;
+                        }
                         None => match fs::remove_file(destination) {
                             Ok(()) => (),
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
@@ -203,6 +268,30 @@ mod tests {
         let digest = "a".repeat(64);
         assert_eq!(checksum(&format!("{digest}  geoip.dat\n")).unwrap(), digest);
         assert!(checksum("bad").is_err());
+    }
+
+    #[test]
+    fn stages_large_verified_streams_and_rejects_invalid_or_oversized_data() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let length = 2 * 1024 * 1024;
+        let digest = format!("{:x}", Sha256::digest(vec![0x42; length]));
+        let file = stage_verified(
+            std::io::repeat(0x42).take(length as u64),
+            &digest,
+            dir.path(),
+        )?;
+        assert_eq!(file.as_file().metadata()?.len(), length as u64);
+        assert!(
+            stage_verified(std::io::repeat(0x42).take(length as u64), "bad", dir.path()).is_err()
+        );
+        assert!(stage_verified(
+            std::io::repeat(0).take(MAX_ASSET_SIZE + 1),
+            &digest,
+            dir.path()
+        )
+        .is_err());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
     }
 
     #[test]

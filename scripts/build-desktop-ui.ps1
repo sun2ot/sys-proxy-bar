@@ -7,12 +7,20 @@ $root = Split-Path $PSScriptRoot
 $version = '0.11.1'
 Push-Location $root
 try {
-    if (!(Get-Command nsh -ErrorAction SilentlyContinue)) { throw "Install Native Shell $version (https://nsh.dev/docs/installation/) and add nsh to PATH" }
-    if (!(nsh --version).StartsWith("nsh $version ")) { throw "Native Shell $version is required for matching bytecode and runtime" }
     $output = New-Item -ItemType Directory -Force "build/components/$Platform"
-    nsh build ui/native.tsx --release --out "$($output.FullName)/nsh"
-    if ($LASTEXITCODE) { throw 'NSH bundle build failed' }
-    if (!(Test-Path "$($output.FullName)/nsh/bundle.nshc")) { throw 'NSH bytecode not found' }
+    $bundle = Join-Path $output.FullName 'nsh'
+    if (Test-Path $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force }
+    if ($env:RELAY_NSH_BUNDLE_DIR) {
+        $source = (Resolve-Path -LiteralPath $env:RELAY_NSH_BUNDLE_DIR).Path
+        Copy-Item -LiteralPath $source -Destination $bundle -Recurse
+    }
+    if (!$env:RELAY_NSH_BUNDLE_DIR) {
+        if (!(Get-Command nsh -ErrorAction SilentlyContinue)) { throw "Install Native Shell $version (https://nsh.dev/docs/installation/) and add nsh to PATH" }
+        if (!(nsh --version).StartsWith("nsh $version ")) { throw "Native Shell $version is required for matching bytecode and runtime" }
+        nsh build ui/native.tsx --release --out $bundle
+        if ($LASTEXITCODE) { throw 'NSH bundle build failed' }
+    }
+    if (!(Test-Path "$bundle/bundle.nshc")) { throw 'NSH bytecode not found' }
     if ($Platform -eq 'linux' -and $IsWindows) {
         if (!$LinuxUiBinary) { throw 'A Linux-built relay-native-ui binary is required for Windows cross-packaging (-LinuxUiBinary path)' }
         Copy-Item -LiteralPath $LinuxUiBinary -Destination "$($output.FullName)/relay-native-ui" -Force

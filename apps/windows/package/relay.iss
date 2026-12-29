@@ -31,6 +31,10 @@ Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\ui"; Check: HasLegacyDashboard
+Type: files; Name: "{app}\zashboard-LICENSE.txt"; Check: HasPreviousRelay
+
 [Files]
 Source: "inno-zh-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -49,6 +53,18 @@ english.DataDirectory=Choose an installation directory outside the RelayClient u
 chinesesimp.DataDirectory=请选择 RelayClient 用户数据目录之外的安装目录。
 
 [Code]
+function HasPreviousRelay: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\Relay.exe'));
+end;
+
+function HasLegacyDashboard: Boolean;
+begin
+  Result := HasPreviousRelay and
+    FileExists(ExpandConstant('{app}\zashboard-LICENSE.txt')) and
+    FileExists(ExpandConstant('{app}\ui\index.html'));
+end;
+
 function RelayIsRunning: Boolean;
 begin
   Result := CheckForMutexes('Local\RelayClientLifecycle') or

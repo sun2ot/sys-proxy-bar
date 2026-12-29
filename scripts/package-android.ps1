@@ -2,7 +2,7 @@ param([switch]$Release)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
-$tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.0'
+$tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.1'
 $android = Join-Path $env:ANDROID_HOME 'platforms/android-35/android.jar'
 $java = Join-Path $env:JAVA_HOME 'bin'
 $source = Join-Path $root 'apps/android/app/src/main'

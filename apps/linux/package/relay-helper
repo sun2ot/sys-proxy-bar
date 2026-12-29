@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,13 +17,24 @@ CORE_STORE = Path("/var/lib/relay/cores")
 BUNDLED_CORE = Path("/usr/lib/relay/mihomo")
 
 
+def trusted_directory(directory):
+    # Checking only the executable is insufficient: a replaceable parent
+    # would permit a path swap between verification and the privileged setcap.
+    for parent in (directory, *directory.parents):
+        metadata = parent.lstat()
+        if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_mode & 0o022):
+            raise ValueError("核心目录必须由 root 管理且不可被普通用户修改")
+
+
 def authorize(binary):
     if binary != BUNDLED_CORE and not (
         binary.parent == CORE_STORE and re.fullmatch(r"core-[0-9a-f]{64}", binary.name)
     ):
         raise ValueError("无效的核心路径")
+    trusted_directory(binary.parent)
     metadata = binary.lstat()
-    if not binary.is_file() or binary.is_symlink() or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
         raise ValueError("核心必须由 root 安装且不可被普通用户修改")
     subprocess.run(
         ["/usr/sbin/setcap", "cap_net_admin,cap_net_raw=ep", str(binary)],
@@ -43,7 +55,10 @@ def update(proxy_port):
         headers={"User-Agent": "relay-client"},
     )
     with client.open(request, timeout=30) as response:
-        release = json.loads(response.read(2_000_001))
+        metadata = response.read(2_000_001)
+    if len(metadata) > 2_000_000:
+        raise ValueError("核心发布信息过大")
+    release = json.loads(metadata)
     tag = release["tag_name"]
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError("上游核心版本无效")
@@ -62,7 +77,10 @@ def update(proxy_port):
         executable = compressed.read((256 << 20) + 1)
     if len(executable) > 256 << 20 or executable[:4] != b"\x7fELF":
         raise ValueError("核心发布包无效")
-    CORE_STORE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    trusted_directory(CORE_STORE.parent.parent)
+    for directory in (CORE_STORE.parent, CORE_STORE):
+        directory.mkdir(mode=0o755, exist_ok=True)
+        trusted_directory(directory)
     target = CORE_STORE / f"core-{expected}"
     with tempfile.NamedTemporaryFile(dir=CORE_STORE, delete=False) as temporary:
         temporary_path = Path(temporary.name)

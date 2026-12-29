@@ -4,6 +4,12 @@ set -euxo pipefail
 deb=$(realpath "${1:?Pass the installer .deb}")
 export RELAY_DEB=$(basename "$deb")
 export RELAY_VERSION=$(dpkg-deb -f "$deb" Version)
+proxy_test_mount=()
+if [[ -n "${2:-}" ]]; then
+  proxy_test=$(realpath "$2")
+  test -x "$proxy_test"
+  proxy_test_mount=(-v "$proxy_test:/proxy-test:ro")
+fi
 (cd "$(dirname "$deb")" && sha256sum -c "$RELAY_DEB.sha256")
 qa=$(mktemp -d)
 trap 'rm -rf "$qa"' EXIT
@@ -29,6 +35,12 @@ mkdir -p /var/lib/relay/cores
 touch /var/lib/relay/cores/test-cache
 install -d -m 700 -o relayqa -g relayqa /tmp/relay-runtime
 export XDG_RUNTIME_DIR=/tmp/relay-runtime
+if test -x /proxy-test; then
+  install -d -m 700 -o relayqa -g relayqa /tmp/relay-proxy-config
+  runuser -u relayqa -- touch /tmp/relay-proxy-config/relay-proxy-test
+  runuser -u relayqa -- env HOME=/home/relayqa XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME=/tmp/relay-proxy-config GSETTINGS_BACKEND=keyfile dbus-run-session -- /proxy-test --ignored --exact proxy::tests::kde_proxy_retargets_and_restores_owned_settings --nocapture | tee /out/proxy-ownership.txt
+  runuser -u relayqa -- env HOME=/home/relayqa XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME=/tmp/relay-proxy-config GSETTINGS_BACKEND=keyfile dbus-run-session -- /proxy-test --ignored --exact proxy::tests::gnome_batches_preserve_original_gvariant_values --nocapture | tee /out/proxy-batches.txt
+fi
 export QT_QPA_PLATFORM=xcb
 export GDK_BACKEND=x11
 export GSK_RENDERER=cairo
@@ -113,6 +125,8 @@ timeout 6s xdotool windowactivate --sync "$window"
 import -window "$window" /out/launch-window.png
 python3 /trace-check.py
 grep -F 'Relay UI host snapshot ready' "$HOME/.local/share/relay/ui-startup.log"
+# Record real per-process resident/virtual memory in KiB for release comparisons.
+ps -o pid,rss,vsz,comm -p "$launcher,$ui,$(cat /out/core-pid.txt)" | tee /out/process-memory-startup.txt
 # Minimize an existing UI then activate from the tray/service again.
 first_ui="$ui"
 xdotool windowminimize "$window"
@@ -163,6 +177,7 @@ done
 test "$(grep -Fc 'Relay UI host snapshot ready' "$HOME/.local/share/relay/ui-startup.log")" -ge 2
 python3 /trace-check.py
 import -window "$window" /out/reopened-window.png
+ps -o pid,rss,vsz,comm -p "$launcher,$ui,$(cat /out/core-pid.txt)" | tee /out/process-memory-reopen.txt
 old_launcher="$launcher"
 old_ui="$ui"
 old_core=$(cat /out/core-pid.txt)
@@ -270,4 +285,4 @@ with open('/out/ipc-summary.json', 'w') as f:
 assert 'client.command' in requests and 'snapshot' in commands
 assert 'desktop.state' in requests and running and memory and desktop_safe
 PY
-docker run --rm --cap-add SYS_PTRACE -e RELAY_DEB -e RELAY_VERSION -v "$(dirname "$deb"):/package:ro" -v "$evidence:/out" -v "$qa/launch.sh:/launch.sh:ro" -v "$qa/session.sh:/session.sh:ro" -v "$qa/trace-check.py:/trace-check.py:ro" ubuntu:26.04 bash /launch.sh
+docker run --rm --cap-add SYS_PTRACE "${proxy_test_mount[@]}" -e RELAY_DEB -e RELAY_VERSION -v "$(dirname "$deb"):/package:ro" -v "$evidence:/out" -v "$qa/launch.sh:/launch.sh:ro" -v "$qa/session.sh:/session.sh:ro" -v "$qa/trace-check.py:/trace-check.py:ro" ubuntu:26.04 bash /launch.sh

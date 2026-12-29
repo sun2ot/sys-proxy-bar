@@ -44,7 +44,7 @@ abstract class VpnActivity extends RelayActivity {
           try {
             status = Client.call(this, 5, -1);
           } catch (Exception error) {
-            Client.lastError = error.getMessage();
+            Client.setError(error.getMessage());
             status = "Mihomo 已停止";
           }
           String current = status;

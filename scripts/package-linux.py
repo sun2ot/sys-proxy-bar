@@ -65,17 +65,11 @@ def main():
             0o644,
         ),
         ("usr/share/doc/relay/LICENSE", (root / "LICENSE").read_bytes(), 0o644),
-        (
-            "usr/share/doc/relay/zashboard-LICENSE.txt",
-            (root / "notices/zashboard-LICENSE.txt").read_bytes(),
-            0o644,
-        ),
         ("usr/share/doc/relay/README.md", (root / "README.md").read_bytes(), 0o644),
         (
             "usr/share/doc/relay/copyright",
-            b"Relay: GPL-3.0-only; Mihomo: GPL-3.0; zashboard: MIT; NSH and Material Color Utilities: Apache-2.0.\n"
+            b"Relay: GPL-3.0-only; Mihomo: GPL-3.0; NSH and Material Color Utilities: Apache-2.0.\n"
             b"Relay license: /usr/share/doc/relay/LICENSE\n"
-            b"zashboard license: /usr/share/doc/relay/zashboard-LICENSE.txt\n"
             b"NSH license: /usr/share/doc/relay/nsh-LICENSE-APACHE.txt\n"
             b"Material Color Utilities license: /usr/share/doc/relay/material-color-utilities-LICENSE.txt\n",
             0o644,
@@ -86,27 +80,22 @@ def main():
         if not resource.is_file():
             raise ValueError(f"发行包缺少 Geo 资源：{name}")
         files.append((f"usr/lib/relay/geo/{name}", resource.read_bytes(), 0o644))
-    for path in sorted((components / "ui").rglob("*")):
-        if path.is_file():
-            files.append(("usr/share/relay/ui/" + path.relative_to(components / "ui").as_posix(), path.read_bytes(), 0o644))
     if not (components / "nsh/bundle.nshc").is_file():
         raise ValueError("发行包缺少 NSH 界面")
     for path in sorted((components / "nsh").rglob("*")):
         if path.is_file():
             files.append(("usr/lib/relay/nsh/" + path.relative_to(components / "nsh").as_posix(), path.read_bytes(), 0o644))
-    if not (components / "ui/index.html").is_file():
-        raise ValueError("发行包缺少 zashboard")
     control = (
         f"Package: relay\nVersion: {version}\nArchitecture: amd64\n"
         "Maintainer: Relay maintainers <relay@localhost>\n"
         "Section: net\nPriority: optional\n"
         "Depends: libc6 (>= 2.39), libgcc-s1, libcap2-bin, libgtk-4-1 (>= 4.14), fonts-noto-cjk, "
-        "pkexec, polkit-kde-agent-1, python3 (>= 3.11), ca-certificates, "
+        "pkexec, polkit-kde-agent-1 | polkit-1-auth-agent, python3 (>= 3.11), ca-certificates, "
         "kdialog, libkf6config-bin, libglib2.0-bin, gsettings-desktop-schemas, "
-        "dbus-bin, xdg-utils, systemd, util-linux\n"
+        "dbus-bin, systemd\n"
         f"Installed-Size: {(sum(len(content) for _, content, _ in files) + 1023) // 1024}\n"
         "Description: Relay proxy client for Kubuntu 26.04 LTS\n"
-        " Native NSH interface and Plasma tray with Mihomo and zashboard.\n"
+        " Native NSH interface and Plasma tray with Mihomo.\n"
     ).encode()
     controls = [
         ("control", control, 0o644),

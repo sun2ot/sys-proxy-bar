@@ -6,22 +6,22 @@ license.workspace = true
 
 [features]
 default = []
-windows = ["dep:windows-sys", "dep:zip"]
-linux = ["dep:libc"]
+windows = ["dep:windows-sys", "dep:tiny_http"]
+linux = ["dep:libc", "dep:tiny_http"]
 android = ["dep:libc"]
+legacy-web = ["dep:base64", "dep:rusty-s3", "dep:tiny_http", "dep:zip"]
 
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml = "0.9"
+serde_yaml = { package = "yaml_serde", version = "0.10.7" }
 uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
-tiny_http = "0.12"
+tiny_http = { version = "0.12", optional = true }
 ureq = { version = "2.12", features = ["json"] }
-fs2 = "0.4"
-rusty-s3 = { version = "0.8", default-features = false }
-base64 = "0.22"
+rusty-s3 = { version = "0.8", default-features = false, optional = true }
+base64 = { version = "0.22", optional = true }
 url = "2"
 sha2 = "0.10"
 
@@ -31,3 +31,6 @@ zip = { version = "2", optional = true, default-features = false, features = ["d
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+tiny_http = "0.12"

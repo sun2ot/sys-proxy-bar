@@ -31,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ThreadPoolExecutor;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
@@ -39,6 +40,7 @@ public final class Home extends RelayActivity {
   private static final int EXPORT_LOGS = 14;
   private static final int YAML_LIMIT = 4_194_304;
   private NshView nsh;
+  private HostTasks tasks;
   private AppRoutingBridge appRouting;
   private NshHostReply picker;
   private NshHostReply logExporter;
@@ -48,6 +50,9 @@ public final class Home extends RelayActivity {
   @Override
   public void onCreate(Bundle bundle) {
     super.onCreate(bundle);
+    // NSH replies are thread-safe and serialize JSON on the replying thread.
+    // Keep large connection/profile/package responses off the render thread.
+    tasks = new HostTasks(Runnable::run);
     configureEdgeToEdge();
     nsh = new NshView(this);
     if (Build.VERSION.SDK_INT >= 35) {
@@ -127,6 +132,7 @@ public final class Home extends RelayActivity {
     }
     int color = Color.parseColor((String) background);
     runOnUiThread(() -> {
+      if (isDestroyed()) return;
       applyChrome((Boolean) dark, color);
       reply.resolve(true);
     });
@@ -152,32 +158,36 @@ public final class Home extends RelayActivity {
     decor.setSystemUiVisibility((decor.getSystemUiVisibility() & ~light) | (dark ? 0 : light));
   }
 
+  void dispatch(ThreadPoolExecutor executor, NshHostReply reply, HostTasks.Work work) {
+    tasks.submit(executor, work, reply::resolve, reply::reject);
+  }
+
   private void command(Object data, NshHostReply reply) {
-    if (!(data instanceof Map)) {
+    if (!(data instanceof Map) || !(((Map<?, ?>) data).get("command") instanceof String)) {
       reply.reject("无效的客户端请求");
       return;
     }
-    JSONObject request = new JSONObject((Map<?, ?>) data);
-    Client.worker.execute(() -> {
-      try {
-        String operation = request.getString("command");
-        if ("network-save".equals(operation) && Tunnel.state() != Tunnel.State.OFF) {
-          reply.reject("请断开 VPN 后修改网络设置");
-          return;
-        }
-        if ("set-tun".equals(operation)
-            || ("stop".equals(operation) && Tunnel.state() != Tunnel.State.OFF)) {
-          reply.reject("请先在 Android 上断开 VPN");
-          return;
-        }
-        String response = Client.callNative(this, request.toString());
-        if ("profile-activate".equals(operation)||"profile-delete".equals(operation)||"profile-tool-save".equals(operation)) {
-          Tunnel.refreshProxyPort();
-        }
-        reply.resolve(new JSONTokener(response).nextValue());
-      } catch (Exception error) {
-        reply.reject(error.getMessage());
-      }
+    Map<?, ?> values = (Map<?, ?>) data;
+    String operation = (String) values.get("command");
+    Object params = values.get("params");
+    boolean deferred = "profile-refresh".equals(operation) || "profile-meta-save".equals(operation)
+        || "proxy-delay".equals(operation) || "proxy-node-delay".equals(operation)
+        || ("profile-create".equals(operation) && params instanceof Map
+            && "subscription".equals(((Map<?, ?>) params).get("source")))
+        || ("exit-ip".equals(operation) && params instanceof Map
+            && Boolean.FALSE.equals(((Map<?, ?>) params).get("allowDirect")));
+    // Direct exit probes and low-level Geo updates stay in the VPN lane:
+    // do not race a direct request or core replacement with VPN establishment.
+    dispatch(deferred ? Client.io : Client.worker, reply, () -> {
+      if ("network-save".equals(operation) && Tunnel.state() != Tunnel.State.OFF)
+        throw new IllegalStateException("请断开 VPN 后修改网络设置");
+      if ("set-tun".equals(operation)
+          || ("stop".equals(operation) && Tunnel.state() != Tunnel.State.OFF))
+        throw new IllegalStateException("请先在 Android 上断开 VPN");
+      String response = Client.callNative(getApplicationContext(), new JSONObject(values).toString());
+      if ("profile-activate".equals(operation) || "profile-delete".equals(operation)
+          || "profile-tool-save".equals(operation)) Tunnel.refreshProxyPort();
+      return new JSONTokener(response).nextValue();
     });
   }
 
@@ -249,26 +259,23 @@ public final class Home extends RelayActivity {
       reply.reject("文件位置无效");
       return;
     }
-    Client.worker.execute(() -> {
-      try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+    dispatch(Client.io, reply, () -> {
+      try (OutputStream output = getApplicationContext().getContentResolver().openOutputStream(uri, "wt")) {
         if (output == null) throw new IOException("无法写入日志文件");
         output.write(bytes);
         output.flush();
-      } catch (Exception error) {
-        reply.reject(error.getMessage());
-        return;
       }
-      reply.resolve(true);
+      return true;
     });
   }
 
   private Map<String, Object> readConfig(Uri uri) throws IOException {
     String name = "本地配置.yaml";
-    try (Cursor cursor = getContentResolver().query(
+    try (Cursor cursor = getApplicationContext().getContentResolver().query(
         uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
       if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) name = cursor.getString(0);
     }
-    try (InputStream input = getContentResolver().openInputStream(uri);
+    try (InputStream input = getApplicationContext().getContentResolver().openInputStream(uri);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
       if (input == null) throw new IOException("无法读取配置文件");
       byte[] block = new byte[32768];
@@ -292,7 +299,7 @@ public final class Home extends RelayActivity {
         Tunnel.connect(this);
         return;
       }
-      Client.lastError = "VPN 授权已取消";
+      Client.setError("VPN 授权已取消");
       return;
     }
     if (request == EXPORT_LOGS) {
@@ -311,13 +318,7 @@ public final class Home extends RelayActivity {
       reply.reject("文件位置无效");
       return;
     }
-    Client.worker.execute(() -> {
-      try {
-        reply.resolve(readConfig(uri));
-      } catch (Exception error) {
-        reply.reject(error.getMessage());
-      }
-    });
+    dispatch(Client.io, reply, () -> readConfig(uri));
   }
 
   @Override
@@ -345,6 +346,7 @@ public final class Home extends RelayActivity {
 
   @Override
   protected void onDestroy() {
+    tasks.close();
     if (picker != null) picker.reject("界面已关闭");
     if (logExporter != null) logExporter.reject("界面已关闭");
     if (appRouting != null) appRouting.close();

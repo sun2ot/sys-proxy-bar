@@ -16,6 +16,7 @@ export type ProxyPageProps = {
   error?: () => string | null | undefined;
   onRetry?: () => void | Promise<unknown>;
   busy: () => boolean;
+  loading?:()=>boolean;
   groupName: () => string;
   onGroupChange: (name: string) => void;
   onSelect: (group: string, node: string) => void | Promise<unknown>;
@@ -182,13 +183,13 @@ export function ProxyPage(props: ProxyPageProps) {
     return Math.max(1,Math.min(base+offset,Math.max(2,Math.floor((width()-(tabStyle()?0:16))/110)),6));
   });
   function matchingNodes(group: ProxyGroup) {
-    const term = search().trim().toLocaleLowerCase();
-    const matching = group.all.filter(node => (!appearance().hideTimeout||!isTimeout(node)) &&
-      (group.name + " " + node.name + " " + (node.type ?? "") + " " + (node.provider ?? "")).toLocaleLowerCase().includes(term));
-    if (appearance().sort === "name") return matching.sort((a, b) => a.name.localeCompare(b.name));
-    if (appearance().sort === "delay") {
-      const rank = (node: ProxyNode) => isTimeout(node) ? Number.MAX_SAFE_INTEGER : node.delay ?? Number.MAX_SAFE_INTEGER - 1;
-      return matching.sort((a, b) => rank(a) - rank(b));
+    const term=search().trim().toLocaleLowerCase(), style=appearance();
+    const matching=term||style.hideTimeout?group.all.filter(node=>(!style.hideTimeout||!isTimeout(node))&&
+      (!term||(group.name+" "+node.name+" "+(node.type??"")+" "+(node.provider??"")).toLocaleLowerCase().includes(term))):group.all;
+    if(style.sort==="name")return [...matching].sort((a,b)=>a.name.localeCompare(b.name));
+    if(style.sort==="delay") {
+      const rank=(node:ProxyNode)=>isTimeout(node)?Number.MAX_SAFE_INTEGER:node.delay??Number.MAX_SAFE_INTEGER-1;
+      return [...matching].sort((a,b)=>rank(a)-rank(b));
     }
     return matching;
   }
@@ -197,10 +198,12 @@ export function ProxyPage(props: ProxyPageProps) {
   type GroupRow = {group:ProxyGroup;nodes:ProxyNode[]|null;last:boolean};
   const groupRows = computed(()=>{
     const result:GroupRow[]=[];
+    const term=search().trim().toLocaleLowerCase();
     for(const group of groups()){
-      const matching=matchingNodes(group);
-      if(search().trim()&&!matching.length&&!group.name.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase()))continue;
-      const open=isExpanded(group.name)&&matching.length>0;
+      const expanded=isExpanded(group.name);
+      const matching=expanded||term?matchingNodes(group):[];
+      if(term&&!matching.length&&!group.name.toLocaleLowerCase().includes(term))continue;
+      const open=expanded&&matching.length>0;
       result.push({group,nodes:null,last:!open});
       if(open){
         for(let index=0;index<matching.length;index+=columns()){
@@ -331,8 +334,8 @@ export function ProxyPage(props: ProxyPageProps) {
   }
   function empty() {
     return <View class="flex-1 items-center justify-center gap-2 py-10">
-      <Text class={"text-sm "+subtle}>{active()?(search().trim()?"没有匹配的节点":"此代理组没有节点"):mode()==="direct"?"直连模式不使用代理组":props.error?.()?"无法载入代理组":"当前配置没有代理组"}</Text>
-      {!active()&&mode()!=="direct"?<Tool text="打开配置" onPress={props.onOpenProfiles}/>:null}
+      <Text class={"text-sm "+subtle}>{props.loading?.()?"正在载入代理组":active()?(search().trim()?"没有匹配的节点":"此代理组没有节点"):mode()==="direct"?"直连模式不使用代理组":props.error?.()?"无法载入代理组":"当前配置没有代理组"}</Text>
+      {!props.loading?.()&&!active()&&mode()!=="direct"?<Tool text="打开配置" onPress={props.onOpenProfiles}/>:null}
       {!active()&&props.error?.()&&props.onRetry?<Tool text="重新载入" disabled={blocked()} onPress={()=>void props.onRetry?.()}/>:null}
     </View>;
   }

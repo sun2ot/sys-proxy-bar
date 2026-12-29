@@ -1,6 +1,13 @@
 use super::*;
+#[cfg(feature = "legacy-web")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "legacy-web")]
 use std::io::{Cursor, Read};
+
+#[cfg(feature = "legacy-web")]
+const ARCHIVE_LIMIT: u64 = 128 << 20;
+#[cfg(feature = "legacy-web")]
+const EXECUTABLE_LIMIT: u64 = 256 << 20;
 
 pub fn active_binary(dir: &Path, seed: PathBuf) -> Result<PathBuf> {
     let marker = dir.join("core.current");
@@ -15,12 +22,12 @@ pub fn active_binary(dir: &Path, seed: PathBuf) -> Result<PathBuf> {
     Ok(seed)
 }
 
+#[cfg(feature = "legacy-web")]
 impl Engine {
     pub(super) fn update_binary(&mut self) -> Result<()> {
         #[derive(Deserialize)]
         struct Asset {
             name: String,
-            browser_download_url: String,
             digest: String,
         }
         #[derive(Deserialize)]
@@ -28,12 +35,29 @@ impl Engine {
             tag_name: String,
             assets: Vec<Asset>,
         }
-        let release: Release = self
+        let response = self
             .download("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")?
             .set("User-Agent", "relay-client")
             .timeout(Duration::from_secs(30))
-            .call()?
-            .into_json()?;
+            .call()?;
+        let mut metadata = Vec::new();
+        response
+            .into_reader()
+            .take(2_000_001)
+            .read_to_end(&mut metadata)?;
+        ensure!(metadata.len() <= 2_000_000, "核心发布信息过大");
+        let release: Release = serde_json::from_slice(&metadata)?;
+        let tag = release
+            .tag_name
+            .strip_prefix('v')
+            .context("上游核心版本无效")?;
+        ensure!(
+            tag.split('.').count() == 3
+                && tag
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+            "上游核心版本无效"
+        );
         let name = format!("mihomo-windows-amd64-compatible-{}.zip", release.tag_name);
         let asset = release
             .assets
@@ -53,24 +77,43 @@ impl Engine {
             return Ok(());
         }
         let mut archive = Vec::new();
-        self.download(&asset.browser_download_url)?
+        let url = format!(
+            "https://github.com/MetaCubeX/mihomo/releases/download/{}/{name}",
+            release.tag_name
+        );
+        self.download(&url)?
             .timeout(Duration::from_secs(180))
             .call()?
             .into_reader()
-            .take(128 << 20)
+            .take(ARCHIVE_LIMIT + 1)
             .read_to_end(&mut archive)?;
         ensure!(
-            format!("{:x}", Sha256::digest(&archive)) == expected,
+            archive.len() as u64 <= ARCHIVE_LIMIT
+                && format!("{:x}", Sha256::digest(&archive)).eq_ignore_ascii_case(expected),
             "核心下载校验失败"
         );
         let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
-        let entry = zip
-            .file_names()
-            .find(|n| n.ends_with(".exe"))
-            .context("发布包缺少可执行文件")?
-            .to_string();
+        let entry = {
+            let mut entries = zip
+                .file_names()
+                .filter(|name| name.to_ascii_lowercase().ends_with(".exe"));
+            let entry = entries.next().context("发布包缺少可执行文件")?.to_owned();
+            ensure!(entries.next().is_none(), "发布包含多个可执行文件");
+            entry
+        };
+        let executable = zip.by_name(&entry)?;
+        ensure!(
+            executable.is_file() && executable.size() <= EXECUTABLE_LIMIT,
+            "核心解压后超过大小限制"
+        );
         let mut bytes = Vec::new();
-        zip.by_name(&entry)?.read_to_end(&mut bytes)?;
+        executable
+            .take(EXECUTABLE_LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= EXECUTABLE_LIMIT && bytes.starts_with(b"MZ"),
+            "核心发布包无效"
+        );
         atomic_write(&path, &bytes)?;
         let previous = std::mem::replace(&mut self.binary, path);
         if let Err(error) = self

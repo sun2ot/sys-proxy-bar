@@ -1,4 +1,4 @@
-param([ValidateSet('windows','android','linux')][string]$Platform = 'windows')
+param([ValidateSet('windows','android','linux')][string]$Platform = 'windows', [switch]$LegacyWeb)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $cache = Join-Path $root 'build/downloads'
@@ -13,7 +13,14 @@ function Get-Asset($repo, $tag, $name, $digest, $url = "https://github.com/$repo
     Move-Item -LiteralPath $temp -Destination $file -Force
     return $file
 }
-$tag = 'v1.19.34'
+$tag = 'v1.19.36'
+$geoManifest = Get-Content -Raw "$PSScriptRoot/geo-assets.json" | ConvertFrom-Json
+$geoOutput = if ($Platform -eq 'android') { "$out/assets/geo" } else { "$out/geo" }
+$geo = New-Item -ItemType Directory -Force $geoOutput
+foreach ($asset in $geoManifest.assets) {
+    $source = Get-Asset 'MetaCubeX/meta-rules-dat' $geoManifest.revision $asset.remote $asset.sha256 "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$($geoManifest.revision)/$($asset.remote)"
+    Copy-Item $source "$geo/$($asset.filename)" -Force
+}
 if ($Platform -eq 'android') {
     $assets = New-Item -ItemType Directory -Force "$out/assets"
     Remove-Item "$assets/dashboard.zip","$assets/zashboard-LICENSE.txt" -ErrorAction SilentlyContinue
@@ -36,10 +43,10 @@ if ($Platform -eq 'android') {
     } finally { $zip.Dispose() }
     & nsh build "$root/ui" --release --out "$assets/nsh"
     if ($LASTEXITCODE) { throw 'Native Shell bundle build failed' }
-    $revision = '0455d0d28c4526937380505153e65a843d8612e8'
-    $source = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-$revision.zip" '186e8fe5efccedeb01a0545fc27eff152ec196d70a9ecc030d5d06f105d3cab9' "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
+    $revision = 'd3dadabf36a8bc9b957f3b023e2b41d47cc17cd0'
+    $source = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-$revision.zip" 'a6ea60e8783b6c5206644317a366255b322788160d5ed969bb6cc832c921d459' "https://codeload.github.com/MetaCubeX/mihomo/zip/$revision"
     Expand-Archive -LiteralPath $source -DestinationPath $cache -Force
-    $ndk = "$env:ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin"
+    $ndk = "$env:ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/windows-x86_64/bin"
     foreach ($abi in 'arm64-v8a','x86_64') {
         $arch,$triple = switch ($abi) {
             'arm64-v8a' { 'arm64','aarch64' }
@@ -51,7 +58,7 @@ if ($Platform -eq 'android') {
         $go.WorkingDirectory = "$cache/mihomo-$revision"
         $go.Environment['GOOS'] = 'android'
         $go.Environment['GOARCH'] = $arch
-        $go.Environment['GOTOOLCHAIN'] = 'go1.26.0'
+        $go.Environment['GOTOOLCHAIN'] = 'go1.26.12'
         $go.Environment['CGO_ENABLED'] = '1'
         $go.Environment['CC'] = "`"$ndk/$triple-linux-android29-clang.cmd`""
         foreach ($arg in 'build','-buildvcs=false','-tags','cmfa,with_gvisor','-trimpath','-ldflags',"-s -w -linkmode external -extldflags=-Wl,-z,max-page-size=16384 -X github.com/metacubex/mihomo/constant.Version=$tag",'-o',"$dir/libmihomo.so",'.') {
@@ -63,21 +70,8 @@ if ($Platform -eq 'android') {
     }
     return
 }
-$geoAssets = @(
-    @{ Name = 'geoip.dat'; Packaged = 'GeoIP.dat'; Digest = 'ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc' },
-    @{ Name = 'geosite.dat'; Packaged = 'GeoSite.dat'; Digest = 'a483b587fb5662dbe383b0c96af7284e43992bc6d2aefff322e4005993bb51bc' },
-    @{ Name = 'country.mmdb'; Packaged = 'Country.mmdb'; Digest = 'fded1433834a974a398e7c8f2841246df152badbbb69264e4c14b24b98a63a66' },
-    @{ Name = 'GeoLite2-ASN.mmdb'; Packaged = 'GeoLite2-ASN.mmdb'; Digest = '397f7c0549849a70463779c0710aa17c098ab705d98d0231f97e4cf4127a88c8' }
-)
-$geo = New-Item -ItemType Directory -Force "$out/geo"
-foreach ($asset in $geoAssets) {
-    $source = Get-Asset 'MetaCubeX/meta-rules-dat' 'latest' $asset.Name $asset.Digest
-    Copy-Item $source "$geo/$($asset.Packaged)" -Force
-}
-$dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
-$archives = @($dashboard)
 if ($Platform -eq 'linux') {
-    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" '2763f5b414527f7baf6dc57e3f82f3ab561eedf34bfd7c2f2cde1f7e592efe06'
+    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-linux-amd64-compatible-$tag.gz" 'fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69'
     $inputStream = [IO.File]::OpenRead($core)
     $gzip = [IO.Compression.GZipStream]::new($inputStream, [IO.Compression.CompressionMode]::Decompress)
     $outputStream = [IO.File]::Create("$out/mihomo")
@@ -85,28 +79,30 @@ if ($Platform -eq 'linux') {
     finally { $outputStream.Dispose(); $gzip.Dispose(); $inputStream.Dispose() }
 }
 if ($Platform -eq 'windows') {
-    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79'
-    $archives += $core
-}
-Copy-Item "$root/notices/zashboard-LICENSE.txt" -Destination $out -Force
-foreach ($archive in $archives) {
-    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    $core = Get-Asset 'MetaCubeX/mihomo' $tag "mihomo-windows-amd64-compatible-$tag.zip" 'db4f54de11ebc2e8dcfeb1fe5bee722a4cdcafe66c5f79fc652a55ad98911609'
+    $zip = [IO.Compression.ZipFile]::OpenRead($core)
     try {
-        if ($archive -eq $core) {
-            $entry = $zip.Entries | Where-Object FullName -like '*.exe' | Select-Object -First 1
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,"$out/mihomo.exe",$true)
-            continue
-        }
-        $index = $zip.Entries | Where-Object { $_.Name -eq 'index.html' } | Sort-Object { $_.FullName.Length } | Select-Object -First 1
-        if (!$index) { throw 'Missing dashboard index.html' }
-        $prefix = $index.FullName.Substring(0,$index.FullName.Length - 10)
-        $base = [IO.Path]::GetFullPath("$out/ui") + [IO.Path]::DirectorySeparatorChar
-        foreach ($entry in $zip.Entries) {
-            if (!$entry.Name -or !$entry.FullName.StartsWith($prefix)) { continue }
-            $dest = [IO.Path]::GetFullPath((Join-Path $base $entry.FullName.Substring($prefix.Length)))
-            if (!$dest.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid dashboard path' }
-            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$true)
-        }
+        $entry = $zip.Entries | Where-Object FullName -like '*.exe' | Select-Object -First 1
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,"$out/mihomo.exe",$true)
     } finally { $zip.Dispose() }
 }
+# Native builds must not retain legacy web files from a previous local build.
+Remove-Item -LiteralPath "$out/ui","$out/zashboard-LICENSE.txt" -Recurse -Force -ErrorAction SilentlyContinue
+if (!$LegacyWeb) { return }
+
+$dashboard = Get-Asset 'Zephyruso/zashboard' 'v3.30.0' 'dist.zip' '1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7'
+Copy-Item "$root/notices/zashboard-LICENSE.txt" -Destination $out -Force
+$zip = [IO.Compression.ZipFile]::OpenRead($dashboard)
+try {
+    $index = $zip.Entries | Where-Object { $_.Name -eq 'index.html' } | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+    if (!$index) { throw 'Missing dashboard index.html' }
+    $prefix = $index.FullName.Substring(0,$index.FullName.Length - 10)
+    $base = [IO.Path]::GetFullPath("$out/ui") + [IO.Path]::DirectorySeparatorChar
+    foreach ($entry in $zip.Entries) {
+        if (!$entry.Name -or !$entry.FullName.StartsWith($prefix)) { continue }
+        $dest = [IO.Path]::GetFullPath((Join-Path $base $entry.FullName.Substring($prefix.Length)))
+        if (!$dest.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid dashboard path' }
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$true)
+    }
+} finally { $zip.Dispose() }
