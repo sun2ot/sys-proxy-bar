@@ -1,8 +1,12 @@
 use super::*;
+#[cfg(feature = "legacy-web")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "legacy-web")]
 use std::io::{Cursor, Read};
 
+#[cfg(feature = "legacy-web")]
 const ARCHIVE_LIMIT: u64 = 128 << 20;
+#[cfg(feature = "legacy-web")]
 const EXECUTABLE_LIMIT: u64 = 256 << 20;
 
 pub fn active_binary(dir: &Path, seed: PathBuf) -> Result<PathBuf> {
@@ -18,6 +22,7 @@ pub fn active_binary(dir: &Path, seed: PathBuf) -> Result<PathBuf> {
     Ok(seed)
 }
 
+#[cfg(feature = "legacy-web")]
 impl Engine {
     pub(super) fn update_binary(&mut self) -> Result<()> {
         #[derive(Deserialize)]

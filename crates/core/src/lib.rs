@@ -13,12 +13,14 @@ mod profiles;
 mod rules;
 #[cfg(target_os = "linux")]
 mod startup;
+#[cfg(feature = "legacy-web")]
 mod sync;
 #[cfg(windows)]
 mod update;
 #[cfg(target_os = "linux")]
 #[path = "update_linux.rs"]
 mod update;
+#[cfg(feature = "legacy-web")]
 mod web;
 #[cfg(any(windows, target_os = "linux"))]
 pub use update::active_binary;
@@ -44,6 +46,7 @@ use uuid::Uuid;
 
 pub type Shared = Arc<Mutex<Engine>>;
 pub use geo::install_geo_resources;
+#[cfg(feature = "legacy-web")]
 pub use web::serve;
 
 const DEFAULT_YAML: &str = "mode: rule\nlog-level: info\nrules:\n  - MATCH,DIRECT\n";
@@ -62,6 +65,7 @@ pub struct Engine {
     proxy_from_yaml: bool,
     ports: Ports,
     settings_port: u16,
+    #[cfg(any(windows, target_os = "linux", feature = "legacy-web"))]
     settings_listener: Option<TcpListener>,
     #[cfg(any(windows, target_os = "linux"))]
     pac_guard: Option<Arc<()>>,
@@ -175,6 +179,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "legacy-web")]
 pub fn install_ui(source: &Path, target: &Path) -> Result<()> {
     if target.join("index.html").is_file() {
         return Ok(());
@@ -261,6 +266,7 @@ impl Engine {
             proxy_from_yaml: proxy.is_some(),
             ports,
             settings_port,
+            #[cfg(any(windows, target_os = "linux", feature = "legacy-web"))]
             settings_listener: Some(settings_listener),
             #[cfg(any(windows, target_os = "linux"))]
             pac_guard: None,
@@ -888,10 +894,12 @@ impl Engine {
         Ok(builder.build().get(url))
     }
     fn action(&mut self, action: &str, body: Value) -> Result<Value> {
+        #[cfg(feature = "legacy-web")]
         if action == "native-command" {
             let command = body["command"].as_str().context("缺少客户端操作")?;
             return self.native_command(command, body["params"].clone());
         }
+        #[cfg(feature = "legacy-web")]
         if let Some(operation) = action.strip_prefix("sync-") {
             return self.sync(operation, body);
         }
@@ -901,6 +909,7 @@ impl Engine {
         match action {
             "state" => (),
             "health" => return Ok(json!({"running":self.running(),"tun":self.tun_active()})),
+            #[cfg(feature = "legacy-web")]
             "ports-save" => {
                 let ports: Ports = serde_json::from_value(body)
                     .context("端口必须为 1–65535 间的整数，或者留空")?;
@@ -926,12 +935,13 @@ impl Engine {
                 atomic_write(&self.dir.join("ports.json"), &serde_json::to_vec(&ports)?)?;
                 self.ports = ports;
             }
+            #[cfg(feature = "legacy-web")]
             "update-ui" => {
                 self.api("POST", "/upgrade/ui")
                     .timeout(Duration::from_secs(180))
                     .call()?;
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(all(feature = "legacy-web", any(windows, target_os = "linux")))]
             "update-core" => self.update_binary()?,
             _ => bail!("未知操作"),
         }
@@ -959,6 +969,7 @@ fn reserve_port(name: &str, port: Option<u16>, excluded: &[Option<u16>]) -> Resu
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
+        let _ = self._lock.unlock();
     }
 }
 

@@ -86,6 +86,7 @@ impl Engine {
         self.start()
     }
 
+    #[cfg(feature = "legacy-web")]
     pub(super) fn update_binary(&mut self) -> Result<()> {
         let proxy_port = match self.configured() && self.running() {
             true => self.port,

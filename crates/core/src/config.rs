@@ -101,6 +101,8 @@ pub fn render_with_network(
         "external-controller-routing-mark",
         "external-doh-server",
         "external-ui-name",
+        "external-ui",
+        "external-ui-url",
         "authentication",
         "lan-allowed-ips",
         "lan-disallowed-ips",
@@ -137,15 +139,17 @@ pub fn render_with_network(
     let managed: Mapping = serde_yaml::from_value(serde_yaml::to_value(json!({
         "mixed-port":port, "port":0, "socks-port":0,"redir-port":0,"tproxy-port":0,
         "allow-lan":false,"bind-address":"127.0.0.1","external-controller":format!("127.0.0.1:{controller}"),
-        "secret":secret,"external-ui":"ui",
-        "external-ui-url":"https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip",
+        "secret":secret,
         "external-controller-cors":{"allow-origins":[],"allow-private-network":false}
     }))?)?;
     doc.extend(managed);
-    #[cfg(target_os = "android")]
+    #[cfg(all(feature = "legacy-web", any(windows, target_os = "linux")))]
     {
-        doc.remove("external-ui");
-        doc.remove("external-ui-url");
+        doc.insert("external-ui".into(), "ui".into());
+        doc.insert(
+            "external-ui-url".into(),
+            "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip".into(),
+        );
     }
     // Relay owns the proxy picker; preserve explicit group selections when the
     // Android CMFA core restarts for a mode or VPN change, without editing YAML.
@@ -412,6 +416,27 @@ fn validate_provider_cache_paths(doc: &Mapping) -> Result<()> {
 mod tests {
     use super::{mixed_port, render};
     use serde_yaml::Value;
+
+    #[test]
+    fn external_ui_is_opt_in_and_cannot_be_reenabled_by_subscription() {
+        let raw = "rules: ['MATCH,DIRECT']\nexternal-ui: outside\nexternal-ui-url: https://example.invalid/panel.zip\n";
+        let config: Value =
+            serde_yaml::from_str(&render(raw, 19090, 17890, "fixture", false, None, None).unwrap())
+                .unwrap();
+        if cfg!(all(
+            feature = "legacy-web",
+            any(windows, target_os = "linux")
+        )) {
+            assert_eq!(config["external-ui"], "ui");
+            assert_eq!(
+                config["external-ui-url"],
+                "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"
+            );
+            return;
+        }
+        assert!(config.get("external-ui").is_none());
+        assert!(config.get("external-ui-url").is_none());
+    }
 
     #[test]
     fn reads_explicit_proxy_port() {

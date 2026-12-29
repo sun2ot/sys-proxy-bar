@@ -7,6 +7,7 @@ license.workspace = true
 [features]
 default = []
 linux = ["relay-core/linux", "dep:ksni", "dep:signal-hook", "dep:libc"]
+legacy-web = ["relay-core/legacy-web"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true

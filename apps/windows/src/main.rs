@@ -664,6 +664,7 @@ fn run() -> Result<()> {
     let mut engine = Engine::open(dir.clone(), binary)?;
     let proxy = Proxy::new(&dir);
     proxy.restore()?;
+    #[cfg(feature = "legacy-web")]
     relay_core::install_ui(&bundle.join("ui"), &dir.join("ui"))?;
     let native_ui = DesktopUi::new(bundle.join("Relay-ui.exe"), dir.join("ui-startup.log"))?;
     engine.on_proxy_changed(move |port| Proxy::new(&dir).retarget(port));

@@ -21,10 +21,10 @@ nsh-engine = { version = "=0.11.1", default-features = false, features = ["js-co
 nsh-base = { version = "=0.11.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "=0.11.1", optional = true, default-features = false, features = ["js", "svg", "editor", "highlight", "plot"] }
+nsh-platform-windows = { version = "=0.11.1", optional = true, default-features = false, features = ["js", "svg", "editor", "highlight"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.11.1", optional = true, default-features = false, features = ["js", "svg", "editor", "highlight", "plot"] }
+nsh-platform-linux = { version = "=0.11.1", optional = true, default-features = false, features = ["js", "svg", "editor", "highlight"] }
 
 [profile.release]
 strip = true

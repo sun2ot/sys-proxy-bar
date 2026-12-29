@@ -287,6 +287,7 @@ pub fn run() -> Result<()> {
     let binary = relay_core::active_binary(&dir, "/usr/lib/relay/mihomo".into())?;
     let mut engine = Engine::open(dir.clone(), binary)?;
     proxy.restore()?;
+    #[cfg(feature = "legacy-web")]
     relay_core::install_ui(&PathBuf::from("/usr/share/relay/ui"), &dir.join("ui"))?;
     let ui_startup_log = dir.join("ui-startup.log");
     let retarget = proxy.clone();
