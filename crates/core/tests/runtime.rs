@@ -367,6 +367,13 @@ fn native_commands_use_real_mihomo() -> Result<()> {
             .push(json!({"name":name,"type":"select","proxies":["DIRECT","REJECT"]}));
         expected_order.push(name);
     }
+    // Both providers contain the same node name. Their inherited use lists
+    // must scope individual selections and delay tests to different providers.
+    for index in [3, 4] {
+        let group = config["proxy-groups"][index].as_object_mut().unwrap();
+        let providers = group.remove("use").unwrap();
+        group.insert("<<".into(), json!({"<<":{"use":providers}}));
+    }
     let yaml = serde_yaml::to_string(&config)?;
     let created = native(
         "profile-create",

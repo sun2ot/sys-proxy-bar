@@ -3,8 +3,40 @@ use serde_json::json;
 use serde_yaml::{Mapping, Value};
 use std::net::IpAddr;
 
+pub(crate) fn parse_mapping(raw: &str) -> Result<Mapping> {
+    let mut doc: Value = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
+    // Resolve aliases' merge sources before their parents. yaml_serde's
+    // apply_merge traverses top-down; a nested << source can otherwise leave
+    // another unresolved merge key in a managed listener or provider map.
+    fn merge(node: &mut Value) -> Result<()> {
+        match node {
+            Value::Mapping(map) => {
+                for value in map.values_mut() {
+                    merge(value)?;
+                }
+                if map.contains_key("<<") {
+                    node.apply_merge().context("YAML 合并键无效")?;
+                }
+            }
+            Value::Sequence(items) => {
+                for value in items {
+                    merge(value)?;
+                }
+            }
+            Value::Tagged(tagged) => merge(&mut tagged.value)?,
+            _ => (),
+        }
+        Ok(())
+    }
+    merge(&mut doc)?;
+    match doc {
+        Value::Mapping(doc) => Ok(doc),
+        _ => anyhow::bail!("需要 Mihomo YAML 配置或节点列表"),
+    }
+}
+
 pub fn mixed_port(raw: &str) -> Result<Option<u16>> {
-    let doc: Mapping = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
+    let doc = parse_mapping(raw)?;
     let value = doc.get("mixed-port").or_else(|| doc.get("port"));
     let Some(value) = value else {
         return Ok(None);
@@ -49,7 +81,7 @@ pub fn render_with_network(
     mode: Option<&str>,
     network: &crate::NetworkSettings,
 ) -> Result<String> {
-    let mut doc: Mapping = serde_yaml::from_str(raw).context("需要 Mihomo YAML 配置或节点列表")?;
+    let mut doc = parse_mapping(raw)?;
     ensure!(
         [
             "proxies",
@@ -391,6 +423,54 @@ mod tests {
         assert_eq!(mixed_port("rules: []").unwrap(), None);
         assert!(mixed_port("mixed-port: 0\nrules: []").is_err());
         assert!(mixed_port("mixed-port: '7890'\nrules: []").is_err());
+    }
+
+    #[test]
+    fn merged_mihomo_config_keeps_types_and_resolves_nested_inheritance_before_security() {
+        let raw = r#"# original profile with aliases and inherited settings
+x-listener: &listener {type: socks, listen: '0.0.0.0', port: 8090}
+x-base: &base
+  mixed-port: 17890
+  iptables: {enable: true}
+  dns: {enable: true, listen: '0.0.0.0:1053', nameserver: [1.1.1.1]}
+  listeners: [{<<: *listener, name: extra}]
+  rules: ['MATCH,DIRECT']
+  experimental: {dialer-ip4p-convert: false}
+x-layer: &layer {<<: *base, mode: rule}
+x-override: &override {mixed-port: 17891, mode: direct}
+<<: [*layer, *override]
+x-tag: !fixture value
+proxies:
+  - {name: direct, type: direct, interface-name: '0012', tfo: false, routing-mark: 12}
+"#;
+        assert_eq!(mixed_port(raw).unwrap(), Some(17890));
+        let config: Value =
+            serde_yaml::from_str(&render(raw, 19090, 17890, "fixture", false, None, None).unwrap())
+                .unwrap();
+        assert!(config.get("<<").is_none());
+        assert!(config.get("iptables").is_none());
+        assert_eq!(config["mode"], "rule");
+        assert_eq!(config["dns"]["enable"].as_bool(), Some(true));
+        assert_eq!(config["dns"]["listen"], "127.0.0.1:1053");
+        assert_eq!(config["listeners"][0]["listen"], "127.0.0.1");
+        assert_eq!(config["listeners"][0]["port"].as_u64(), Some(8090));
+        assert_eq!(
+            config["proxies"][0]["interface-name"].as_str(),
+            Some("0012")
+        );
+        assert_eq!(config["proxies"][0]["routing-mark"].as_u64(), Some(12));
+        assert_eq!(config["proxies"][0]["tfo"].as_bool(), Some(false));
+        assert!(matches!(config["x-tag"], Value::Tagged(_)));
+
+        let provider = r#"
+x-cache: &cache {type: http, path: runtime.yaml}
+x-provider: &provider {<<: *cache, url: 'https://example.invalid/feed'}
+rules: ['MATCH,DIRECT']
+rule-providers:
+  unsafe: {<<: *provider, behavior: domain}
+"#;
+        assert!(render(provider, 19090, 17890, "fixture", false, None, None).is_err());
+        assert!(super::parse_mapping("rules: ['MATCH,DIRECT']\nx: &cycle [*cycle]").is_err());
     }
 
     #[test]

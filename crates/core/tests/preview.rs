@@ -33,18 +33,26 @@ fn stopped_proxy_preview_has_real_nodes_and_delay_without_traffic_listeners() ->
     let website = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let website_addr = website.server_addr().to_string();
 
-    let yaml = serde_yaml::to_string(&json!({
-        "mode":"rule", "mixed-port":mixed, "allow-lan":true, "dns":{"enable":true,
-            "listen":format!("0.0.0.0:{dns_port}"), "nameserver":["223.5.5.5"]},
-        "listeners":[{"name":"extra","type":"socks","port":extra}],
-        "tunnels":[format!("tcp,0.0.0.0:{tunnel_port},{website_addr},DIRECT")],
-        "proxy-providers":{"sample":{"type":"inline","payload":[{"name":"provider direct","type":"direct"}]}},
-        "proxy-groups":[
-            {"name":"primary","type":"select","proxies":["REJECT","DIRECT"]},
-            {"name":"secondary","type":"select","use":["sample"]},
-            {"name":"nested","type":"select","proxies":["primary","secondary"]}],
-        "rules":["MATCH,primary"]
-    }))?;
+    let yaml = format!(
+        r#"# preserve this exact source, including comments and anchors
+x-listener: &listener {{type: socks, port: {extra}}}
+x-base: &base
+  mixed-port: {mixed}
+  allow-lan: true
+  dns: {{enable: true, listen: '0.0.0.0:{dns_port}', nameserver: [223.5.5.5]}}
+  listeners: [{{<<: *listener, name: extra}}]
+  tunnels: ['tcp,0.0.0.0:{tunnel_port},{website_addr},DIRECT']
+x-layer: &layer {{<<: *base, mode: rule}}
+<<: *layer
+proxy-providers:
+  sample: {{type: inline, payload: [{{name: provider direct, type: direct}}]}}
+proxy-groups:
+  - {{name: primary, type: select, proxies: [REJECT, DIRECT]}}
+  - {{name: secondary, type: select, use: [sample]}}
+  - {{name: nested, type: select, proxies: [primary, secondary]}}
+rules: ['MATCH,primary']
+"#
+    );
     let mut engine = Engine::open(dir.path().to_owned(), binary)?;
     let created = engine.native_command(
         "profile-create",

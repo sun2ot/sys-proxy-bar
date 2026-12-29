@@ -86,7 +86,7 @@ fn log_level_and_ipv6_overrides_change_runtime_not_subscription() -> Result<()> 
         .canonicalize()?;
     let dir = tempfile::tempdir()?;
     let mut core = Engine::open(dir.path().to_owned(), binary.clone())?;
-    let raw = "mode: rule\nipv6: false\nlog-level: warning\nrules: ['MATCH,DIRECT']\n";
+    let raw = "mode: rule\nx-settings: &settings {ipv6: true, log-level: warning}\n<<: *settings\nrules: ['MATCH,DIRECT']\n";
     let created = core.native_command(
         "profile-create",
         json!({"name":"Logging test","source":"local","yaml":raw}),
@@ -102,11 +102,11 @@ fn log_level_and_ipv6_overrides_change_runtime_not_subscription() -> Result<()> 
         .is_err());
     assert_eq!(
         core.native_command("network-read", json!({}))?["effectiveIpv6"],
-        false
+        true
     );
     assert_eq!(
-        core.native_command("network-save", json!({"coreIpv6":true}))?["effectiveIpv6"],
-        true
+        core.native_command("network-save", json!({"coreIpv6":false}))?["effectiveIpv6"],
+        false
     );
     assert_eq!(
         core.native_command("log-level-save", json!({"level":"debug"}))?,
@@ -118,7 +118,7 @@ fn log_level_and_ipv6_overrides_change_runtime_not_subscription() -> Result<()> 
             dir.path().join("runtime.yaml"),
         )?)?)
     };
-    assert_eq!(runtime()?["ipv6"], true);
+    assert_eq!(runtime()?["ipv6"], false);
     assert_eq!(runtime()?["log-level"], "debug");
     assert_eq!(
         core.native_command("log-level-save", json!({"level":"silent"}))?,
@@ -128,9 +128,9 @@ fn log_level_and_ipv6_overrides_change_runtime_not_subscription() -> Result<()> 
     assert_eq!(runtime()?["log-level"], "silent");
     assert_eq!(
         core.native_command("network-save", json!({"coreIpv6":null}))?["effectiveIpv6"],
-        false
+        true
     );
-    assert_eq!(runtime()?["ipv6"], false);
+    assert_eq!(runtime()?["ipv6"], true);
     assert_eq!(
         core.native_command("profile-read", json!({"id":id}))?["yaml"],
         raw

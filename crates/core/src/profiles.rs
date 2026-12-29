@@ -224,7 +224,7 @@ impl Engine {
             .iter()
             .find(|item| item.id == active.id)
             .context("找不到这份配置")?;
-        let doc: serde_yaml::Value = serde_yaml::from_str(&active.yaml)?;
+        let doc = serde_yaml::Value::Mapping(crate::config::parse_mapping(&active.yaml)?);
         let dns = &doc["dns"];
         Ok(json!({
             "id":item.id, "revision":item.revision,

@@ -133,7 +133,7 @@ impl DnsOverrides {
         Ok(())
     }
     pub(crate) fn apply(&self, raw: &str) -> Result<String> {
-        let mut doc: Mapping = serde_yaml::from_str(raw)?;
+        let mut doc = crate::config::parse_mapping(raw)?;
         let overrides: Mapping = serde_yaml::from_value(serde_yaml::to_value(&self.dns)?)?;
         let append = self.append_system_dns.unwrap_or_else(|| {
             doc.get("clash-for-android")
@@ -202,7 +202,7 @@ impl DnsOverrides {
 impl Engine {
     pub(crate) fn dns_read(&self) -> Result<Value> {
         let overrides = DnsOverrides::load(&self.dir)?;
-        let doc: Yaml = serde_yaml::from_str(&overrides.apply(self.active_yaml())?)?;
+        let doc = crate::config::parse_mapping(&overrides.apply(self.active_yaml())?)?;
         let network = crate::NetworkSettings::load(&self.dir)?;
         let mut effective = doc
             .get("dns")
@@ -268,7 +268,7 @@ mod tests {
     use super::*;
     #[test]
     fn partial_overrides_preserve_inherited_policy_and_dns_fields() {
-        let raw = "rules: ['MATCH,DIRECT']\ndns:\n  enable: true\n  nameserver: [1.1.1.1]\n  fallback-filter:\n    geoip: true\n    geoip-code: CN\n  nameserver-policy:\n    '+.local': 192.168.1.1\n";
+        let raw = "rules: ['MATCH,DIRECT']\nx-dns: &dns\n  dns:\n    enable: true\n    nameserver: [1.1.1.1]\n    fallback-filter:\n      geoip: true\n      geoip-code: CN\n    nameserver-policy:\n      '+.local': 192.168.1.1\n<<: *dns\n";
         let value: DnsOverrides = serde_json::from_value(
             json!({"dns":{"fallback-filter":{"geoip-code":"US"},"prefer-h3":true}}),
         )
