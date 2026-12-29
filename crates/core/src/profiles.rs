@@ -1,4 +1,4 @@
-use crate::{atomic_write, Engine};
+use crate::{atomic_write, DownloadPlan, Engine};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -168,30 +168,140 @@ fn read_yaml(body: &Value) -> Result<String> {
     Ok(yaml.into())
 }
 
-impl Engine {
-    fn download_yaml(&mut self, url: &str) -> Result<(String, Option<SubscriptionUsage>)> {
-        let parsed = url::Url::parse(url).ok();
-        ensure!(
-            parsed.is_some_and(|url| matches!(url.scheme(), "https" | "http") && url.has_host()),
-            "请输入 HTTP(S) 订阅链接"
-        );
+pub(super) enum ProfileDownload {
+    Create {
+        name: String,
+        url: String,
+    },
+    Refresh {
+        id: Uuid,
+        revision: Uuid,
+        url: String,
+    },
+    Rename {
+        id: Uuid,
+        revision: Uuid,
+        name: String,
+        url: String,
+    },
+}
+
+pub(super) struct DownloadedProfile {
+    yaml: String,
+    usage: Option<SubscriptionUsage>,
+}
+
+impl ProfileDownload {
+    pub(super) fn fetch(&self, plan: &DownloadPlan) -> Result<DownloadedProfile> {
+        let url = match self {
+            Self::Create { url, .. } | Self::Refresh { url, .. } | Self::Rename { url, .. } => url,
+        };
         let mut yaml = String::new();
-        let response = self
-            .download(url)?
-            .set("User-Agent", "clash.meta/relay")
-            .timeout(Duration::from_secs(45))
-            .call()
-            .map_err(|_| anyhow!("订阅下载失败，请检查地址和网络"))?;
+        let response = plan.fetch(url, "clash.meta/relay", Duration::from_secs(45))?;
         let usage = response
             .header("subscription-userinfo")
             .and_then(SubscriptionUsage::parse);
-        response
-            .into_reader()
+        plan.reader(response.into_reader())
             .take((YAML_LIMIT + 1) as u64)
             .read_to_string(&mut yaml)?;
         ensure!(yaml.len() <= YAML_LIMIT, "订阅超过 4 MiB");
         ensure!(!yaml.trim().is_empty(), "订阅内容为空");
-        Ok((yaml, usage))
+        Ok(DownloadedProfile { yaml, usage })
+    }
+}
+
+impl Engine {
+    pub(super) fn prepare_profile_download(
+        &self,
+        action: &str,
+        body: &Value,
+    ) -> Result<Option<ProfileDownload>> {
+        if action == "profile-create" && body["source"] == "subscription" {
+            return Ok(Some(ProfileDownload::Create {
+                name: profile_name(body)?.to_owned(),
+                url: body["url"]
+                    .as_str()
+                    .context("缺少订阅地址")?
+                    .trim()
+                    .to_owned(),
+            }));
+        }
+        if action == "profile-refresh" {
+            let item = &self.profiles.items[self.profiles.index(body)?];
+            ensure!(!item.subscription.is_empty(), "本地配置没有订阅地址");
+            return Ok(Some(ProfileDownload::Refresh {
+                id: item.id,
+                revision: item.revision,
+                url: item.subscription.clone(),
+            }));
+        }
+        if action == "profile-meta-save" {
+            let item = &self.profiles.items[self.profiles.index(body)?];
+            let revision = Uuid::parse_str(body["revision"].as_str().context("缺少配置版本")?)?;
+            ensure!(
+                revision == item.revision,
+                "配置已在其他页面修改，请重新打开编辑器"
+            );
+            let name = profile_name(body)?;
+            let url = body["subscription"]
+                .as_str()
+                .unwrap_or(&item.subscription)
+                .trim();
+            if !item.subscription.is_empty() && url != item.subscription {
+                return Ok(Some(ProfileDownload::Rename {
+                    id: item.id,
+                    revision,
+                    name: name.to_owned(),
+                    url: url.to_owned(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn commit_profile_download(
+        &mut self,
+        pending: ProfileDownload,
+        data: DownloadedProfile,
+    ) -> Result<Value> {
+        let mut next = self.profiles.clone();
+        match pending {
+            ProfileDownload::Create { name, url } => {
+                let mut profile = Profile::new(name, data.yaml, url);
+                profile.usage = data.usage;
+                next.items.push(profile);
+            }
+            ProfileDownload::Refresh { id, revision, .. } => {
+                let item = next
+                    .items
+                    .iter_mut()
+                    .find(|item| item.id == id && item.revision == revision)
+                    .context("配置已在下载时改变，请重新更新")?;
+                item.set_yaml(data.yaml);
+                item.usage = data.usage;
+            }
+            ProfileDownload::Rename {
+                id,
+                revision,
+                name,
+                url,
+            } => {
+                let item = next
+                    .items
+                    .iter_mut()
+                    .find(|item| item.id == id && item.revision == revision)
+                    .context("配置已在下载时改变，请重新打开编辑器")?;
+                item.set_yaml(data.yaml);
+                item.subscription = url;
+                item.usage = data.usage;
+                item.name = name;
+                if let Some(active) = next.active.as_mut().filter(|active| active.id == id) {
+                    active.name.clone_from(&item.name);
+                }
+            }
+        }
+        self.save_profiles(next)?;
+        Ok(self.status())
     }
 
     pub(crate) fn apply_sync(&mut self, yaml: String, subscription: String) -> Result<()> {
@@ -300,6 +410,16 @@ impl Engine {
     }
 
     pub(crate) fn profile_action(&mut self, action: &str, body: Value) -> Result<Value> {
+        if let Some(pending) = self.prepare_profile_download(action, &body)? {
+            let gate = self.deferred_gate.clone();
+            let _slot = gate
+                .try_lock()
+                .map_err(|_| anyhow!("另一个在线任务正在进行"))?;
+            let plan = self.download_plan()?;
+            let data = pending.fetch(&plan)?;
+            self.validate_download(&plan)?;
+            return self.commit_profile_download(pending, data);
+        }
         if action == "profile-tool-read" {
             return self.tool_config();
         }
@@ -321,19 +441,8 @@ impl Engine {
             }
             "profile-create" => {
                 let name = profile_name(&body)?;
-                let (yaml, subscription, usage) = match body["source"].as_str() {
-                    Some("subscription") => {
-                        let url = body["url"].as_str().context("缺少订阅地址")?.trim();
-                        {
-                            let (yaml, usage) = self.download_yaml(url)?;
-                            (yaml, url.to_owned(), usage)
-                        }
-                    }
-                    Some("local") => (read_yaml(&body)?, String::new(), None),
-                    _ => anyhow::bail!("请选择订阅或本地文件"),
-                };
-                let mut profile = Profile::new(name.into(), yaml, subscription);
-                profile.usage = usage;
+                ensure!(body["source"] == "local", "请选择订阅或本地文件");
+                let profile = Profile::new(name.into(), read_yaml(&body)?, String::new());
                 next.items.push(profile);
             }
             "profile-delete" => {
@@ -347,14 +456,6 @@ impl Engine {
                 );
                 next.items.remove(index);
             }
-            "profile-refresh" => {
-                let index = next.index(&body)?;
-                let item = &mut next.items[index];
-                ensure!(!item.subscription.is_empty(), "本地配置没有订阅地址");
-                let (yaml, usage) = self.download_yaml(&item.subscription)?;
-                item.set_yaml(yaml);
-                item.usage = usage;
-            }
             "profile-meta-save" => {
                 let index = next.index(&body)?;
                 let item = &mut next.items[index];
@@ -364,17 +465,6 @@ impl Engine {
                     "配置已在其他页面修改，请重新打开编辑器"
                 );
                 let name = profile_name(&body)?;
-                let url = body["subscription"]
-                    .as_str()
-                    .unwrap_or(&item.subscription)
-                    .trim()
-                    .to_owned();
-                if !item.subscription.is_empty() && url != item.subscription {
-                    let (yaml, usage) = self.download_yaml(&url)?;
-                    item.set_yaml(yaml);
-                    item.subscription = url;
-                    item.usage = usage;
-                }
                 item.name = name.into();
                 item.revision = Uuid::new_v4();
                 if let Some(active) = next.active.as_mut().filter(|active| active.id == item.id) {

@@ -1,4 +1,4 @@
-use crate::Engine;
+use crate::{Engine, RouteFence};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -159,6 +159,10 @@ fn probe(agent: &ureq::Agent, source: Source, route: &str) -> Result<Value> {
 }
 
 fn lookup(proxy_port: Option<u16>) -> Result<Value> {
+    lookup_fenced(proxy_port, None)
+}
+
+pub(super) fn lookup_fenced(proxy_port: Option<u16>, fence: Option<&RouteFence>) -> Result<Value> {
     let route = if proxy_port.is_some() {
         "mihomo"
     } else {
@@ -167,6 +171,9 @@ fn lookup(proxy_port: Option<u16>) -> Result<Value> {
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut partial = None;
     for source in SOURCES {
+        if let Some(fence) = fence {
+            fence.check()?;
+        }
         let timeout = deadline
             .saturating_duration_since(Instant::now())
             .min(ATTEMPT_TIMEOUT);
@@ -179,6 +186,9 @@ fn lookup(proxy_port: Option<u16>) -> Result<Value> {
         let Ok(info) = probe(&agent, source, route) else {
             continue;
         };
+        if let Some(fence) = fence {
+            fence.check()?;
+        }
         if !info["countryCode"].is_null() && !info["organization"].is_null() {
             return Ok(info);
         }
@@ -196,6 +206,9 @@ fn lookup(proxy_port: Option<u16>) -> Result<Value> {
         {
             partial = Some(info);
         }
+    }
+    if let Some(fence) = fence {
+        fence.check()?;
     }
     partial.context("无法获取出口 IP，请检查网络后重试")
 }

@@ -215,10 +215,17 @@ impl Engine {
             }
             None => all_names,
         };
+        self.cancel_deferred();
         let mut results = Vec::with_capacity(names.len());
         // Batch requests to the actual Mihomo provider endpoints. Failure of
         // one provider does not disguise successful or unsuccessful siblings.
         for batch in names.chunks(8) {
+            ensure!(
+                !self
+                    .deferred_closed
+                    .load(std::sync::atomic::Ordering::Acquire),
+                "客户端正在退出"
+            );
             let requests = batch
                 .iter()
                 .map(|name| {

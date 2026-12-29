@@ -33,7 +33,10 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -69,6 +72,10 @@ pub struct Engine {
     proxy_changed: Option<Box<dyn Fn(u16) -> Result<()> + Send>>,
     secret: String,
     controller_agent: ureq::Agent,
+    deferred_gate: Arc<Mutex<()>>,
+    exit_probe_gate: Arc<Mutex<()>>,
+    deferred_closed: Arc<AtomicBool>,
+    route_generation: Arc<AtomicU64>,
     child: Option<Child>,
     preview: bool,
     preview_error: Option<String>,
@@ -80,6 +87,84 @@ pub struct Engine {
     _lock: File,
     #[cfg(windows)]
     job: job::Job,
+}
+
+struct RouteFence {
+    closed: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+    expected: u64,
+}
+
+impl RouteFence {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            !self.closed.load(Ordering::Acquire)
+                && self.generation.load(Ordering::Acquire) == self.expected,
+            "运行状态已改变，请重试"
+        );
+        Ok(())
+    }
+}
+
+struct DownloadPlan {
+    fence: RouteFence,
+    proxy_port: Option<u16>,
+    agent: ureq::Agent,
+}
+
+impl DownloadPlan {
+    fn fetch(&self, url: &str, user_agent: &str, timeout: Duration) -> Result<ureq::Response> {
+        let mut url = url::Url::parse(url).context("请输入 HTTP(S) 地址")?;
+        let deadline = Instant::now() + timeout;
+        // Follow redirects on the captured route only, checking cancellation
+        // before every request. A redirect cannot silently downgrade HTTPS.
+        let https_only = url.scheme() == "https";
+        for _ in 0..=5 {
+            self.fence.check()?;
+            ensure!(
+                url.has_host()
+                    && (url.scheme() == "https" || (!https_only && url.scheme() == "http")),
+                "下载地址或重定向协议无效"
+            );
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "下载超时");
+            let response = self
+                .agent
+                .get(url.as_str())
+                .set("User-Agent", user_agent)
+                .timeout(remaining)
+                .call()
+                .map_err(|error| match error {
+                    ureq::Error::Status(code, _) => anyhow::anyhow!("下载失败：HTTP {code}"),
+                    ureq::Error::Transport(_) => anyhow::anyhow!("下载失败，请检查地址和网络"),
+                })?;
+            self.fence.check()?;
+            if !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(response);
+            }
+            url = url.join(response.header("Location").context("重定向缺少地址")?)?;
+        }
+        bail!("下载重定向次数超过限制")
+    }
+
+    fn reader<R: Read>(&self, inner: R) -> FencedReader<'_, R> {
+        FencedReader {
+            inner,
+            fence: &self.fence,
+        }
+    }
+}
+
+struct FencedReader<'a, R> {
+    inner: R,
+    fence: &'a RouteFence,
+}
+
+impl<R: Read> Read for FencedReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.fence.check().map_err(std::io::Error::other)?;
+        self.inner.read(buffer)
+    }
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
@@ -189,6 +274,10 @@ impl Engine {
                 .try_proxy_from_env(false)
                 .redirects(0)
                 .build(),
+            deferred_gate: Arc::new(Mutex::new(())),
+            exit_probe_gate: Arc::new(Mutex::new(())),
+            deferred_closed: Arc::new(AtomicBool::new(false)),
+            route_generation: Arc::new(AtomicU64::new(0)),
             child: None,
             preview: false,
             preview_error: None,
@@ -227,7 +316,24 @@ impl Engine {
     pub fn tun_active(&mut self) -> bool {
         self.tun && self.running()
     }
+    /// Invalidate any in-flight deferred command before changing the route or shutting down.
+    pub fn cancel_deferred(&self) {
+        self.route_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Independent signal so desktop shutdown stops new work without waiting
+    /// for a synchronous controller transaction to release the engine mutex.
+    pub fn shutdown_signal(&self) -> Arc<AtomicBool> {
+        self.deferred_closed.clone()
+    }
+
+    pub fn close_deferred(&mut self) {
+        self.deferred_closed.store(true, Ordering::Release);
+        self.cancel_deferred();
+    }
+
     pub fn stop(&mut self) {
+        self.cancel_deferred();
         self.preview = false;
         self.preview_error = None;
         self.started_at = None;
@@ -533,6 +639,7 @@ impl Engine {
 
     #[cfg(any(windows, target_os = "linux"))]
     fn reload(&mut self, path: &Path) -> Result<()> {
+        self.cancel_deferred();
         let log_offset = fs::metadata(self.dir.join("mihomo.log"))?.len();
         self.api("PUT", "/configs?force=true")
             .timeout(Duration::from_secs(25))
@@ -720,6 +827,49 @@ impl Engine {
             "startError":self.start_error,
             "windows":cfg!(windows), "desktop":cfg!(any(windows, target_os = "linux"))})
     }
+    fn download_plan(&mut self) -> Result<DownloadPlan> {
+        ensure!(
+            !self.deferred_closed.load(Ordering::Acquire),
+            "客户端正在退出"
+        );
+        let port = if self.configured() && self.running() {
+            Some(self.port)
+        } else {
+            None
+        };
+        let mut builder = ureq::AgentBuilder::new()
+            .try_proxy_from_env(true)
+            .redirects(0);
+        if let Some(port) = port {
+            builder = builder.proxy(ureq::Proxy::new(format!("http://127.0.0.1:{port}"))?);
+        }
+        Ok(DownloadPlan {
+            fence: self.route_fence(),
+            proxy_port: port,
+            agent: builder.build(),
+        })
+    }
+
+    fn route_fence(&self) -> RouteFence {
+        RouteFence {
+            closed: self.deferred_closed.clone(),
+            generation: self.route_generation.clone(),
+            expected: self.route_generation.load(Ordering::Acquire),
+        }
+    }
+
+    fn validate_download(&mut self, plan: &DownloadPlan) -> Result<()> {
+        plan.fence.check()?;
+        let port = if self.configured() && self.running() {
+            Some(self.port)
+        } else {
+            None
+        };
+        ensure!(port == plan.proxy_port, "代理状态已改变，请重试");
+        Ok(())
+    }
+
+    #[cfg(windows)]
     fn download(&mut self, url: &str) -> Result<ureq::Request> {
         let mut builder = ureq::AgentBuilder::new().try_proxy_from_env(true);
         if self.configured() && self.running() {

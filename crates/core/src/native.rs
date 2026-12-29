@@ -1,4 +1,4 @@
-use crate::{atomic_write, Engine};
+use crate::{atomic_write, Engine, Shared};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -262,6 +262,48 @@ impl RuntimeScope {
     }
 }
 
+struct DelayQuery {
+    group: String,
+    node: Option<String>,
+    request: ureq::Request,
+}
+
+impl DelayQuery {
+    fn fetch(self) -> Result<DelayResult> {
+        let value = if self.node.is_some() {
+            let delay = match self.request.call() {
+                Ok(response) => {
+                    let result: Value = response.into_json()?;
+                    result["delay"]
+                        .as_u64()
+                        .filter(|delay| *delay > 0 && *delay <= u16::MAX.into())
+                        .context("测速响应无效")?
+                }
+                Err(ureq::Error::Status(503 | 504, _)) => 0,
+                Err(error) => return Err(error.into()),
+            };
+            json!(delay)
+        } else {
+            self.request.call()?.into_json()?
+        };
+        Ok(DelayResult {
+            group: self.group,
+            node: self.node,
+            value,
+        })
+    }
+}
+
+struct DelayResult {
+    group: String,
+    node: Option<String>,
+    value: Value,
+}
+
+fn shared_lock(shared: &Shared) -> Result<std::sync::MutexGuard<'_, Engine>> {
+    shared.lock().map_err(|_| anyhow::anyhow!("运行状态不可用"))
+}
+
 impl Engine {
     fn core_json(&self, route: &str) -> Result<Value> {
         Ok(self.api("GET", route).call()?.into_json()?)
@@ -456,6 +498,222 @@ impl Engine {
         Ok(snapshot)
     }
 
+    /// Deferred work runs on a bounded host worker lane rather than holding
+    /// the engine mutex during network I/O. Pure computations remain synchronous.
+    pub fn is_deferred_native(command: &str, params: &Value) -> bool {
+        matches!(
+            command,
+            "profile-refresh"
+                | "profile-meta-save"
+                | "geo-update"
+                | "proxy-delay"
+                | "proxy-node-delay"
+                | "exit-ip"
+        ) || (command == "profile-create" && params["source"] == "subscription")
+    }
+
+    pub fn execute_native(shared: &Shared, command: &str, params: Value) -> Result<Value> {
+        if !Self::is_deferred_native(command, &params) {
+            return shared_lock(shared)?.native_command(command, params);
+        }
+        let gate = {
+            let engine = shared_lock(shared)?;
+            ensure!(
+                !engine
+                    .deferred_closed
+                    .load(std::sync::atomic::Ordering::Acquire),
+                "客户端正在退出"
+            );
+            if command == "exit-ip" {
+                engine.exit_probe_gate.clone()
+            } else {
+                engine.deferred_gate.clone()
+            }
+        };
+        let _slot = gate
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("另一个在线任务正在进行"))?;
+        match command {
+            "profile-create" | "profile-refresh" | "profile-meta-save" => {
+                let (pending, plan) = {
+                    let mut engine = shared_lock(shared)?;
+                    ensure!(
+                        !engine
+                            .deferred_closed
+                            .load(std::sync::atomic::Ordering::Acquire),
+                        "客户端正在退出"
+                    );
+                    let Some(pending) = engine.prepare_profile_download(command, &params)? else {
+                        let mut result = engine.profile_action(command, params)?;
+                        result.as_object_mut().unwrap().remove("panel");
+                        return Ok(result);
+                    };
+                    let plan = engine.download_plan()?;
+                    (pending, plan)
+                };
+                let data = pending.fetch(&plan)?;
+                let mut engine = shared_lock(shared)?;
+                engine.validate_download(&plan)?;
+                let mut result = engine.commit_profile_download(pending, data)?;
+                result.as_object_mut().unwrap().remove("panel");
+                Ok(result)
+            }
+            "geo-update" => {
+                let (pending, plan) = {
+                    let mut engine = shared_lock(shared)?;
+                    let pending =
+                        engine.prepare_geo_download(params.get("id").and_then(Value::as_str))?;
+                    let plan = engine.download_plan()?;
+                    (pending, plan)
+                };
+                let data = pending.fetch(&plan)?;
+                let mut engine = shared_lock(shared)?;
+                engine.validate_download(&plan)?;
+                engine.commit_geo_download(data)
+            }
+            "proxy-delay" | "proxy-node-delay" => {
+                let (query, fence) = {
+                    let mut engine = shared_lock(shared)?;
+                    ensure!(
+                        !engine
+                            .deferred_closed
+                            .load(std::sync::atomic::Ordering::Acquire),
+                        "客户端正在退出"
+                    );
+                    let query = engine.prepare_delay_query(command, &params)?;
+                    (query, engine.route_fence())
+                };
+                fence.check()?;
+                let result = query.fetch()?;
+                let mut engine = shared_lock(shared)?;
+                fence.check()?;
+                ensure!(engine.core_alive(), "Mihomo 已停止，请重新测速");
+                let runtime = engine.complete_delay(result)?;
+                fence.check()?;
+                Ok(runtime)
+            }
+            "exit-ip" => {
+                let (port, fence) = {
+                    let mut engine = shared_lock(shared)?;
+                    ensure!(
+                        !engine
+                            .deferred_closed
+                            .load(std::sync::atomic::Ordering::Acquire),
+                        "客户端正在退出"
+                    );
+                    if !engine.running() {
+                        // A direct IP probe must not race enabling VPN/TUN or
+                        // system proxy. Preserve its original route serialization.
+                        return engine.exit_ip(params["allowDirect"].as_bool().unwrap_or(false));
+                    }
+                    (engine.port, engine.route_fence())
+                };
+                let info = crate::exit_ip::lookup_fenced(Some(port), Some(&fence))?;
+                let mut engine = shared_lock(shared)?;
+                fence.check()?;
+                ensure!(
+                    engine.running() && engine.port == port,
+                    "代理已改变，请重新查询"
+                );
+                Ok(info)
+            }
+            _ => unreachable!("deferred command classification"),
+        }
+    }
+
+    fn prepare_delay_query(&mut self, command: &str, params: &Value) -> Result<DelayQuery> {
+        self.ensure_preview()?;
+        let group_name = params["group"].as_str().context("缺少策略组")?;
+        let group = route_segment(group_name)?;
+        let info = self.core_json(&format!("/group/{group}"))?;
+        let test_url = params["url"]
+            .as_str()
+            .unwrap_or_else(|| group_test_url(&info));
+        let parsed = url::Url::parse(test_url).context("测速地址无效")?;
+        ensure!(
+            matches!(parsed.scheme(), "https" | "http") && parsed.has_host(),
+            "测速地址无效"
+        );
+        let node_name = if command == "proxy-node-delay" {
+            Some(params["name"].as_str().context("缺少节点名称")?)
+        } else {
+            None
+        };
+        let route = if let Some(name) = node_name {
+            ensure!(
+                info["all"]
+                    .as_array()
+                    .is_some_and(|nodes| nodes.iter().any(|item| item == name)),
+                "该节点不属于此策略组"
+            );
+            let node = route_segment(name)?;
+            let proxies = self.core_json("/proxies")?;
+            let providers = self.core_json("/providers/proxies")?;
+            let all = proxies["proxies"].as_object().context("无法读取节点")?;
+            let provider_map = providers["providers"]
+                .as_object()
+                .context("无法读取代理提供者")?;
+            let index = provider_index(provider_map);
+            let config: Option<serde_yaml::Value> = serde_yaml::from_str(self.active_yaml()).ok();
+            let (provider, _) = provider_node(
+                all,
+                provider_map,
+                group_name,
+                name,
+                config.as_ref(),
+                index.get(name).map(Vec::as_slice).unwrap_or_default(),
+            )
+            .context("此节点的提供者无法唯一识别")?;
+            match provider {
+                Some(provider) => format!(
+                    "/providers/proxies/{}/{node}/healthcheck",
+                    route_segment(provider)?
+                ),
+                None => format!("/proxies/{node}/delay"),
+            }
+        } else {
+            format!("/group/{group}/delay")
+        };
+        let request = self
+            .api("GET", &route)
+            .query("url", test_url)
+            .query("timeout", "5000")
+            .timeout(Duration::from_secs(8));
+        Ok(DelayQuery {
+            group: group_name.to_owned(),
+            node: node_name.map(str::to_owned),
+            request,
+        })
+    }
+
+    fn complete_delay(&mut self, result: DelayResult) -> Result<Value> {
+        let mut runtime = self.native_runtime()?;
+        if let Some(nodes) = runtime["proxies"]
+            .as_array_mut()
+            .and_then(|groups| {
+                groups
+                    .iter_mut()
+                    .find(|group| group["name"] == result.group)
+            })
+            .and_then(|group| group["all"].as_array_mut())
+        {
+            if let Some(name) = result.node {
+                if let Some(node) = nodes.iter_mut().find(|node| node["name"] == name) {
+                    node["delay"] = result.value;
+                }
+            } else {
+                for node in nodes {
+                    node["delay"] = node["name"]
+                        .as_str()
+                        .and_then(|name| result.value.get(name))
+                        .cloned()
+                        .unwrap_or(json!(0));
+                }
+            }
+        }
+        Ok(runtime)
+    }
+
     /// Commands shared by the in-process native host and authenticated loopback UI.
     /// Platform-owned VPN authorization, TUN descriptors and system proxy are not
     /// controlled here.
@@ -485,7 +743,19 @@ impl Engine {
             "startup-save" => return self.startup_save(params),
             "geo-read" => return self.geo_read(),
             "geo-update" => return self.geo_update(params.get("id").and_then(Value::as_str)),
-            "exit-ip" => return self.exit_ip(params["allowDirect"].as_bool().unwrap_or(false)),
+            "exit-ip" => {
+                let gate = self.exit_probe_gate.clone();
+                let _slot = gate
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("另一个在线任务正在进行"))?;
+                ensure!(
+                    !self
+                        .deferred_closed
+                        .load(std::sync::atomic::Ordering::Acquire),
+                    "客户端正在退出"
+                );
+                return self.exit_ip(params["allowDirect"].as_bool().unwrap_or(false));
+            }
             "snapshot" => return self.snapshot_for(RuntimeScope::parse(&params)?),
             "runtime" => return self.runtime_for(RuntimeScope::parse(&params)?),
             "proxy-prepare" => {
@@ -541,6 +811,7 @@ impl Engine {
                 }
                 yaml.insert("mode".into(), mode.into());
                 let rendered = serde_yaml::to_string(&yaml)?;
+                self.cancel_deferred();
                 match self
                     .api("PATCH", "/configs")
                     .send_json(json!({"mode":mode}))
@@ -573,6 +844,7 @@ impl Engine {
                         .is_some_and(|nodes| nodes.iter().any(|node| node == name)),
                     "该节点不属于此策略组"
                 );
+                self.cancel_deferred();
                 self.api("PUT", &format!("/proxies/{group}"))
                     .send_json(json!({"name":name}))?;
             }
@@ -583,118 +855,22 @@ impl Engine {
                     matches!(info["type"].as_str(), Some("URLTest" | "Fallback")),
                     "此策略组不支持取消固定节点"
                 );
+                self.cancel_deferred();
                 self.api("DELETE", &format!("/proxies/{group}")).call()?;
             }
-            "proxy-delay" => {
-                let name = params["group"].as_str().context("缺少策略组")?;
-                let group = route_segment(name)?;
-                let info = self.core_json(&format!("/group/{group}"))?;
-                let test_url = params["url"]
-                    .as_str()
-                    .unwrap_or_else(|| group_test_url(&info));
-                let parsed = url::Url::parse(test_url).context("测速地址无效")?;
+            "proxy-delay" | "proxy-node-delay" => {
+                let gate = self.deferred_gate.clone();
+                let _slot = gate
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("另一个在线任务正在进行"))?;
                 ensure!(
-                    matches!(parsed.scheme(), "https" | "http") && parsed.has_host(),
-                    "测速地址无效"
+                    !self
+                        .deferred_closed
+                        .load(std::sync::atomic::Ordering::Acquire),
+                    "客户端正在退出"
                 );
-                let delays: Value = self
-                    .api("GET", &format!("/group/{group}/delay"))
-                    .query("url", test_url)
-                    .query("timeout", "5000")
-                    .timeout(Duration::from_secs(8))
-                    .call()?
-                    .into_json()?;
-                let mut runtime = self.native_runtime()?;
-                if let Some(groups) = runtime["proxies"].as_array_mut() {
-                    if let Some(tested) = groups.iter_mut().find(|group| group["name"] == name) {
-                        if let Some(nodes) = tested["all"].as_array_mut() {
-                            for node in nodes {
-                                let delay = node["name"]
-                                    .as_str()
-                                    .and_then(|name| delays.get(name))
-                                    .cloned();
-                                node["delay"] = delay.unwrap_or(json!(0));
-                            }
-                        }
-                    }
-                }
-                return Ok(runtime);
-            }
-            "proxy-node-delay" => {
-                let group_name = params["group"].as_str().context("缺少策略组")?;
-                let name = params["name"].as_str().context("缺少节点名称")?;
-                let group = route_segment(group_name)?;
-                let node = route_segment(name)?;
-                let info = self.core_json(&format!("/group/{group}"))?;
-                ensure!(
-                    info["all"]
-                        .as_array()
-                        .is_some_and(|nodes| nodes.iter().any(|item| item == name)),
-                    "该节点不属于此策略组"
-                );
-                let proxies = self.core_json("/proxies")?;
-                let providers = self.core_json("/providers/proxies")?;
-                let all = proxies["proxies"].as_object().context("无法读取节点")?;
-                let provider_map = providers["providers"]
-                    .as_object()
-                    .context("无法读取代理提供者")?;
-                let index = provider_index(provider_map);
-                let config: Option<serde_yaml::Value> =
-                    serde_yaml::from_str(self.active_yaml()).ok();
-                let (provider, _) = provider_node(
-                    all,
-                    provider_map,
-                    group_name,
-                    name,
-                    config.as_ref(),
-                    index.get(name).map(Vec::as_slice).unwrap_or_default(),
-                )
-                .context("此节点的提供者无法唯一识别")?;
-                let route = match provider {
-                    Some(provider) => format!(
-                        "/providers/proxies/{}/{node}/healthcheck",
-                        route_segment(provider)?
-                    ),
-                    None => format!("/proxies/{node}/delay"),
-                };
-                let test_url = params["url"]
-                    .as_str()
-                    .unwrap_or_else(|| group_test_url(&info));
-                let parsed = url::Url::parse(test_url).context("测速地址无效")?;
-                ensure!(
-                    matches!(parsed.scheme(), "https" | "http") && parsed.has_host(),
-                    "测速地址无效"
-                );
-                let delay = match self
-                    .api("GET", &route)
-                    .query("url", test_url)
-                    .query("timeout", "5000")
-                    .timeout(Duration::from_secs(8))
-                    .call()
-                {
-                    Ok(response) => {
-                        let result: Value = response.into_json()?;
-                        result["delay"]
-                            .as_u64()
-                            .filter(|delay| *delay > 0 && *delay <= u16::MAX.into())
-                            .context("测速响应无效")?
-                    }
-                    Err(ureq::Error::Status(503 | 504, _)) => 0,
-                    Err(error) => return Err(error.into()),
-                };
-                let mut runtime = self.native_runtime()?;
-                if let Some(group) = runtime["proxies"]
-                    .as_array_mut()
-                    .and_then(|groups| groups.iter_mut().find(|group| group["name"] == group_name))
-                {
-                    if let Some(node) = group["all"]
-                        .as_array_mut()
-                        .and_then(|nodes| nodes.iter_mut().find(|node| node["name"] == name))
-                    {
-                        node["delay"] = json!(delay);
-                    }
-                }
-                return Ok(runtime);
+                let query = self.prepare_delay_query(command, &params)?;
+                return self.complete_delay(query.fetch()?);
             }
             "connection-close" => {
                 let id = route_segment(params["id"].as_str().context("缺少连接标识")?)?;
