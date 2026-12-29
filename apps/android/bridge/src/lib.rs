@@ -50,6 +50,10 @@ pub extern "system" fn Java_net_relay_client_Client_command(
                 engine.detach_vpn()?;
                 Ok(String::new())
             }
+            4 => {
+                engine.cancel_deferred();
+                Ok(String::new())
+            }
             5 if engine.tun_active() => Ok(format!("VPN 已连接  127.0.0.1:{}", engine.port)),
             5 if engine.running() => Ok(format!("本机代理  127.0.0.1:{}", engine.port)),
             5 => Ok("Mihomo 已停止".into()),

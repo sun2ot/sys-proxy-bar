@@ -159,6 +159,10 @@ public final class Tunnel extends VpnService {
 
   private void establish(Builder builder, AppRouting policy, VpnNetwork network,
       Map<String, Integer> installed) throws IOException {
+    // Builder.establish changes the Android network agent before attach_vpn
+    // can advance the core generation. Fence existing background results
+    // before that OS-level transition, including policy replacement/rollback.
+    Client.cancelDeferred(this);
     ParcelFileDescriptor next = builder.establish();
     if (next == null) throw new IOException("VPN 授权已失效");
     try {

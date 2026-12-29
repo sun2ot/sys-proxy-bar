@@ -63,6 +63,10 @@ final class Client {
     File dir = context.getFilesDir(), binary = new File(context.getApplicationInfo().nativeLibraryDir, "libmihomo.so");
     return command(dir.getAbsolutePath(), binary.getAbsolutePath(), op, fd);
   }
+  static void cancelDeferred(Context context) throws IOException {
+    call(context, 4, -1);
+  }
+
   private static String lastSystemDns;
 
   private static void saveSystemDns(Context context, File dir) {
