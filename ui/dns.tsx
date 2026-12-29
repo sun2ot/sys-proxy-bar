@@ -1,5 +1,6 @@
-import { Scroll, signal, Text, View } from "nsh";
-import { Button, Input, Sheet } from "nsh/base";
+import { platform, Scroll, signal, Text, View } from "nsh";
+import { FloatingDialog } from "./floating-dialog";
+import { Button, Input } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import type { ToolProps } from "./tools";
 import { pagePadding } from "./chrome";
@@ -117,14 +118,14 @@ function EditorSheet(props:ToolProps) {
     }
     void apply(field.kind==="lines"?lines:draft().trim());
   }
-  return <Sheet open={editor()!==null} closeOnEscape={!props.busy()} closeOnBackdropPress={!props.busy()} onOpenChange={({open})=>{if(!open&&!props.busy())editor.set(null);}} popupClass="bg-card rounded-t-[28px] px-5 pt-5 pb-6 gap-3">
+  return <FloatingDialog open={editor()!==null} accessibilityLabel={editor()?.label} closeOnEscape={!props.busy()} closeOnBackdropPress={!props.busy()} onOpenChange={({open})=>{if(!open&&!props.busy())editor.set(null);}} contentClass="px-5 pt-5 pb-6 gap-3">
     <Text class="font-semibold text-xl text-foreground">{editor()?.label}</Text>
-    {editor()?.kind==="options"?<Scroll class="max-h-[340px]" contentClass="gap-1">
+    {editor()?.kind==="options"?<Scroll scrollbar={platform.desktop} class="max-h-[340px]" contentClass="gap-1">
       {editor()?.choices?.map(choice=><Button accessibilityLabel={choice.label} disabled={props.busy()} class={"min-h-12 rounded-xl px-3 flex-row items-center justify-between "+(valueFor(editor()!)===choice.value?"bg-accent":"")} onPress={()=>void apply(choice.value)}><Text class="text-base text-foreground">{choice.label}</Text>{valueFor(editor()!)===choice.value?<Text class="text-primary">✓</Text>:null}</Button>)}
-    </Scroll>:<View class="gap-2"><Input accessibilityLabel="DNS 设置值" multiline={editor()?.kind!=="text"} class={"min-h-12 bg-muted rounded-xl text-foreground px-3 py-3 "+(editor()?.kind!=="text"?"min-h-[148px]":"")} placeholder={editor()?.placeholder??(editor()?.kind==="policy"?"example.com => https://1.1.1.1/dns-query":"每行一个项目")} value={draft()} onChange={({value})=>{draft.set(value);invalid.set("");}}/>{invalid()?<Text class="text-sm text-destructive">{invalid()}</Text>:null}
+    </Scroll>:<View class="gap-2"><Input accessibilityLabel="DNS 设置值" scrollbar={platform.desktop} multiline={editor()?.kind!=="text"} class={"min-h-12 bg-muted rounded-xl text-foreground px-3 py-3 "+(editor()?.kind!=="text"?"min-h-[148px]":"")} placeholder={editor()?.placeholder??(editor()?.kind==="policy"?"example.com => https://1.1.1.1/dns-query":"每行一个项目")} value={draft()} onChange={({value})=>{draft.set(value);invalid.set("");}}/>{invalid()?<Text class="text-sm text-destructive">{invalid()}</Text>:null}
       <View class="flex-row gap-2"><Button accessibilityLabel="随配置" disabled={props.busy()} class={item+" flex-1 bg-muted"} onPress={()=>void apply(null)}><Text class="text-foreground">随配置</Text></Button><Button disabled={props.busy()} class={item+" flex-1 bg-primary"} onPress={submit}><Text class="text-primary-foreground font-semibold">保存</Text></Button></View>
     </View>}
-  </Sheet>;
+  </FloatingDialog>;
 }
 export function DnsPage(props:ToolProps) {
   const disabled=()=>props.busy();
@@ -135,7 +136,7 @@ export function DnsPage(props:ToolProps) {
     await save(props,{...current,strategy:"enable",dns:{...current.dns,nameserver:server,"default-nameserver":bootstrap}});
   }
   return <View class="flex-1 min-h-0">
-    <Scroll testID="dns-settings-scroll" class="flex-1 min-h-0" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
+    <Scroll scrollbar={platform.desktop} testID="dns-settings-scroll" class="flex-1 min-h-0" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
       {state()?<>
         <Section title="DNS 快速设置"><View class="p-3 gap-3">
           <View class="flex-row gap-2 flex-wrap">

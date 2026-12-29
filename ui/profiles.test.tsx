@@ -77,6 +77,60 @@ test("profile context popup remains inside safe bounds, dismisses and reopens wi
   }
 });
 
+test("profile menu and switch fit the card and use the current validated host selection",async()=>{
+  for (const [platform,width] of [["android",320],["android",393],["linux",1120]] as const) {
+    const names=["当前配置","这里是一份名称很长的远程测试配置"];
+    const attempts:string[]=[];
+    let active="first",draft=true,failNext=true;
+    const snapshot=()=>({status:{running:false,profiles:[
+      {id:"first",name:names[0],active:active==="first",draft,remote:true},
+      {id:"second",name:names[1],active:active==="second",remote:true,updatedAt:1800000000,usage:{upload:1024,download:2048,total:1048576,expire:1830000000}},
+    ]},runtime:{mode:"rule",proxies:[]}});
+    const app=await open("./native.tsx",{platform,width,height:760,fontScale:1.3,reducedMotion:true,host:{handlers:{
+      "client.command":(value:unknown)=>{
+        const request=value as {command:string;params:Record<string,unknown>};
+        if(request.command==="profile-activate"){
+          const id=String(request.params.id);
+          attempts.push(id);
+          if(id==="second"&&failNext){failNext=false;throw new Error("配置校验失败");}
+          active=id;
+          if(id==="first")draft=false;
+        }
+        return snapshot();
+      },
+      "vpn.state":()=>({connected:false,state:"off"}),
+      "desktop.state":()=>({proxy:false,tun:false}),
+    }}});
+    await app.press("label:配置");
+    await app.waitFor("id:profile-enable-second");
+    const card=app.layout("id:profile-card-second")!;
+    const menu=app.layout("label:"+names[1]+" 更多")!;
+    const toggle=app.layout("id:profile-enable-second")!;
+    expect(menu.x>=card.x+card.width/2&&menu.x+menu.width<=card.x+card.width).toBe(true);
+    expect(toggle.x>=card.x+card.width/2&&toggle.x+toggle.width<=card.x+card.width).toBe(true);
+    expect(menu.y>=card.y&&menu.y+menu.height<=toggle.y&&toggle.y+toggle.height<=card.y+card.height).toBe(true);
+    expect(toggle.width>=48&&toggle.height>=44&&!toggle.clipped).toBe(true);
+    expect(app.accessibility("id:profile-enable-first")?.checked).toBe("true");
+    expect(app.accessibility("id:profile-enable-second")?.checked).toBe("false");
+    await expect(app.press("id:profile-enable-first")).rejects.toMatchObject({code:"ERR_NSH_TEST_DISABLED"});
+    expect(attempts).toEqual([]);
+    await app.press("label:"+names[0]); // re-apply an active draft using the card
+    await app.waitUntil(()=>!app.shows("text:远程 · 待应用"));
+    expect(attempts).toEqual(["first"]);
+    await app.press("id:profile-enable-second");
+    await app.waitUntil(()=>app.enabled("id:profile-enable-second"));
+    expect(attempts).toEqual(["first","second"]);
+    expect(app.accessibility("id:profile-enable-first")?.checked).toBe("true");
+    expect(app.accessibility("id:profile-enable-second")?.checked).toBe("false");
+    await app.press("id:profile-enable-second");
+    await app.waitUntil(()=>app.accessibility("id:profile-enable-second")?.checked==="true");
+    expect(attempts).toEqual(["first","second","second"]);
+    expect(app.accessibility("id:profile-enable-first")?.checked).toBe("false");
+    expect(app.enabled("id:profile-enable-first")).toBe(true);
+    expect(app.enabled("id:profile-enable-second")).toBe(false);
+  }
+});
+
 test("a profile long press near the lower edge opens above its anchor and releases outside hit targets on close",async()=>{
   const profiles=Array.from({length:8},(_,index)=>({id:String(index),name:`配置 ${index+1}`,active:index===0,remote:true}));
   const snapshot={status:{running:false,profiles},runtime:{mode:"rule",proxies:[]}};

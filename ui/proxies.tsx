@@ -383,7 +383,7 @@ export function ProxyPage(props: ProxyPageProps) {
     </View>:null}
     {tabStyle()&&groupNames().length > 1 ? <View class="flex-row h-12 flex-none min-w-0 items-center gap-2" testID="proxy-group-row">
       <View class="flex-1 h-12 min-w-0 overflow-hidden" onLayout={({bounds}) => stripWidth.set(bounds.size.width)}>
-        <Scroll ref={node => { tabs = node; }} horizontal scrollbar={false} fadingEdgeLength={{end:24}} class="h-12 flex-none" style={{width: stripWidth() || undefined}}
+        <Scroll ref={node => { tabs = node; }} horizontal scrollbar={false} fadingEdgeLength={24} class="h-12 flex-none" style={{width: stripWidth() || undefined}}
           contentClass="flex-row gap-2 items-center" testID="proxy-group-tabs">
           {groupNames().map(name => <Button accessibilityLabel={"代理组 " + name} selected={activeName() === name}
             onLayout={({bounds}) => tabBounds.set(name, {x: bounds.origin.x, width: bounds.size.width})}
@@ -419,11 +419,11 @@ export function ProxyPage(props: ProxyPageProps) {
 
     {tabStyle()?<View class="flex-1 min-h-0 overflow-hidden" {...(!platform.desktop ? pan.panHandlers : {})}>
       <View class="flex-1 min-h-0" style={motion.style}>
-        <List testID="proxy-nodes" ref={node=>{list=node;}} each={rows()} keyExtractor={row=>JSON.stringify([row.group.name,row.node.name])}
+        <List scrollbar={platform.desktop} testID="proxy-nodes" ref={node=>{list=node;}} each={rows()} keyExtractor={row=>JSON.stringify([row.group.name,row.node.name])}
           numColumns={columns()} estimatedItemSize={appearance().size==="loose"?130:112} class="flex-1 min-h-0" contentClass="gap-2 pb-3" contentStyle={{...pagePadding(0,24),gap:8}}
           empty={empty}>{item=><NodeCard group={item().group} node={item().node}/>}</List>
       </View>
-    </View>:<List testID="proxy-nodes" ref={node=>{list=node;}} each={groupRows()} initialScrollIndex={Math.max(0,groupRows().findIndex(row=>row.group.name===activeName()&&row.nodes===null))}
+    </View>:<List scrollbar={platform.desktop} testID="proxy-nodes" ref={node=>{list=node;}} each={groupRows()} initialScrollIndex={Math.max(0,groupRows().findIndex(row=>row.group.name===activeName()&&row.nodes===null))}
       keyExtractor={row=>JSON.stringify([row.group.name,row.nodes?.[0]?.name??null])}
       estimatedItemSize={100} class="flex-1 min-h-0" contentStyle={pagePadding(0,24)}
       empty={empty}>{item=><View class={item().last?"mb-2":""}>

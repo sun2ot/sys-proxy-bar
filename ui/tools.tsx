@@ -94,7 +94,7 @@ function StartupEntry(props:ToolProps) {
   </View>;
 }
 export function ToolsPage(props:ToolProps) {
-  return <Scroll class="flex-1 min-h-0" contentClass={content} contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
+  return <Scroll scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass={content} contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
     <Section><Entry icon="connections" label="请求" action={()=>props.go("connections")}/><Entry icon="rules" label="规则" action={()=>void openRules(props)}/><Entry icon="logs" label="日志" action={()=>props.go("logs")}/></Section>
     <Section title="核心"><Entry icon="network" label="网络" action={()=>void openNetwork(props)}/><Entry icon="dns" label="DNS" action={()=>void openDns(props)}/>{isDesktop?<Entry icon="geo" label="Geo 资源" action={()=>void openGeo(props)}/>:null}{isAndroid?<Entry icon="access" label="访问控制" action={props.appRouting}/>:null}</Section>
     <Section title="设置"><Entry icon="theme" label="主题" action={()=>props.go("theme")}/>{isLinux?<StartupEntry {...props}/>:null}</Section>
@@ -106,7 +106,7 @@ export function ToolSettingsPage(props:ToolProps&{value:Exclude<ToolPage,"tools"
   if(props.value==="dns")return <DnsPage {...props}/>;
   if(props.value==="geo")return <GeoPage {...props}/>;
   if(props.value==="theme")return <AppearancePage animation={props.animation} setAnimation={props.setAnimation} desktop={platform.desktop}/>;
-  return <Scroll class="flex-1 min-h-0" contentClass={content}
+  return <Scroll scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass={content}
     contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
     <View class="items-center py-8 gap-3">
       <Image testID="about-relay-icon" accessibilityLabel="Relay 图标" src={relayIcon} class="w-24 h-24" fadeDuration={0} style={{objectFit:"contain"}}/>

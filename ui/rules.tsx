@@ -1,5 +1,6 @@
-import { computed, List, Scroll, signal, Text, View, windowSize } from "nsh";
-import { AlertDialog, Button, Input, MenuItem, Sheet, Switch } from "nsh/base";
+import { platform, computed, List, Scroll, signal, Text, View, windowSize } from "nsh";
+import { FloatingDialog } from "./floating-dialog";
+import { AlertDialog, Button, Input, MenuItem, Switch } from "nsh/base";
 import type { ToolProps } from "./tools";
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
@@ -150,17 +151,17 @@ function Choice(props:{label:string;value:string;values:string[];change:(value:s
 function EditorSheet(props:ToolProps) {
   const close=()=>{editor.set(null);invalid.set("");};
   const configuredSets=()=>ruleType()==="RULE-SET"?state()!.ruleSets:[];
-  return <Sheet accessibilityLabel="规则编辑器" open={editor()!==null} popupClass="bg-card rounded-t-[28px] p-4 gap-3" closeOnSwipe closeOnBackdropPress={!props.busy()} closeOnEscape={!props.busy()} onOpenChange={({open})=>{if(!open&&!props.busy())close();}}>
+  return <FloatingDialog accessibilityLabel="规则编辑器" open={editor()!==null} contentClass="p-4 gap-3" closeOnBackdropPress={!props.busy()} closeOnEscape={!props.busy()} onOpenChange={({open})=>{if(!open&&!props.busy())close();}}>
     {editor()?<View class="gap-3"><View class="flex-row items-center justify-between gap-2"><Text class="text-xl font-semibold text-foreground">{editor()?.row?"编辑规则":"添加规则"}</Text><ToolButton label={rawMode()?"可视化":"高级"} action={()=>{if(!rawMode())rawText.set(formattedRule());if(rawMode()){const parsed=splitRule(rawText());if(!types.includes(parsed.type)||parsed.flags.some(flag=>flag!=="no-resolve")||(!resolvingTypes.includes(parsed.type)&&parsed.flags.length>0)){invalid.set("该规则需使用高级模式");return;}ruleType.set(parsed.type);condition.set(parsed.condition);policy.set(parsed.policy);noResolve.set(parsed.flags.includes("no-resolve"));}rawMode.set(!rawMode());invalid.set("");}}/></View>
-    <Scroll class="max-h-[420px]" contentClass="gap-3 pb-1" style={{maxHeight:Math.max(160,windowSize().height*.48)}}>
-      {rawMode()?<Input multiline accessibilityLabel="规则文本" class="min-h-[100px] rounded-xl bg-muted p-3 text-foreground" value={rawText()} onChange={({value})=>rawText.set(value)} placeholder="DOMAIN-SUFFIX,example.com,DIRECT"/>:<View class="gap-3"><Choice label="规则类型" value={ruleType()} values={types} change={value=>{const wasSub=ruleType()==="SUB-RULE";ruleType.set(value);condition.set("");noResolve.set(false);if(value==="SUB-RULE")policy.set(state()?.subRules[0]??"");if(wasSub&&value!=="SUB-RULE")policy.set("DIRECT");if(value==="MATCH")position.set("append");}}/>
+    <Scroll scrollbar={platform.desktop} class="max-h-[420px]" contentClass="gap-3 pb-1" style={{maxHeight:Math.max(160,windowSize().height*.48)}}>
+      {rawMode()?<Input scrollbar={platform.desktop} multiline accessibilityLabel="规则文本" class="min-h-[100px] rounded-xl bg-muted p-3 text-foreground" value={rawText()} onChange={({value})=>rawText.set(value)} placeholder="DOMAIN-SUFFIX,example.com,DIRECT"/>:<View class="gap-3"><Choice label="规则类型" value={ruleType()} values={types} change={value=>{const wasSub=ruleType()==="SUB-RULE";ruleType.set(value);condition.set("");noResolve.set(false);if(value==="SUB-RULE")policy.set(state()?.subRules[0]??"");if(wasSub&&value!=="SUB-RULE")policy.set("DIRECT");if(value==="MATCH")position.set("append");}}/>
         {ruleType()!=="MATCH"?configuredSets().length>0?<Choice label="规则内容" value={condition()} values={configuredSets()} change={condition.set}/>:<View class="gap-1"><Text class="text-xs text-muted-foreground">规则内容</Text><Input accessibilityLabel="规则内容" class={field} placeholder={placeholders[ruleType()]??"请输入匹配内容"} value={condition()} onChange={({value})=>condition.set(value)}/></View>:null}
         <Choice label={ruleType()==="SUB-RULE"?"目标子规则":"代理策略"} value={policy()} values={[...new Set([policy(),...(ruleType()==="SUB-RULE"?state()?.subRules??[]:state()?.policies??[])])].filter(Boolean)} change={policy.set}/>
         {resolvingTypes.includes(ruleType())?<View class="min-h-11 flex-row items-center justify-between"><Text class="text-sm text-foreground">no-resolve</Text><Switch checked={noResolve()} accessibilityLabel="不解析 DNS" onChange={({checked})=>noResolve.set(checked)} trackClass="w-12 h-7 rounded-full bg-muted checked:bg-primary p-1" thumbClass="w-5 h-5 rounded-full bg-card checked:translate-x-5 transition-transform duration-200"/></View>:null}
       </View>}
       {!editor()?.row?<View class="gap-1"><Text class="text-xs text-muted-foreground">插入位置</Text><View class="flex-row gap-2">{(["prepend","append"] as const).map(value=><Button accessibilityLabel={value==="prepend"?"前置规则":"后置规则"} selected={position()===value} disabled={value==="prepend"&&ruleType()==="MATCH"} onPress={()=>position.set(value)} class={"flex-1 min-h-11 items-center justify-center rounded-xl "+(position()===value?"bg-accent":"bg-muted")}><Text class="text-sm text-foreground">{value==="prepend"?"前置":"后置（兜底前）"}</Text></Button>)}</View></View>:null}
     </Scroll>{invalid()?<Text class="text-sm text-destructive">{invalid()}</Text>:null}<View class="flex-row gap-2"><Button class="flex-1 min-h-12 rounded-full bg-muted justify-center items-center" disabled={props.busy()} onPress={close}><Text class="text-foreground">取消</Text></Button><Button accessibilityLabel="保存规则" class="flex-1 min-h-12 rounded-full bg-primary justify-center items-center" disabled={props.busy()} onPress={()=>void commitEditor(props)}><Text class="font-semibold text-primary-foreground">保存并应用</Text></Button></View></View>:null}
-  </Sheet>;
+  </FloatingDialog>;
 }
 async function updateProviders(props:ToolProps,name?:string) {
   updateInFlight.set(name??"*");
@@ -171,14 +172,14 @@ async function updateProviders(props:ToolProps,name?:string) {
 function ProviderSheet(props:ToolProps) {
   const providers=()=>state()?.providers??[];
   const result=(name:string)=>providerResults().find(entry=>entry.name===name);
-  return <Sheet open={providerSheet()} accessibilityLabel="规则集管理" popupClass="bg-card rounded-t-[28px] p-4 gap-3" closeOnSwipe closeOnEscape={!props.busy()} closeOnBackdropPress={!props.busy()} onOpenChange={({open})=>providerSheet.set(open)}>
+  return <FloatingDialog open={providerSheet()} accessibilityLabel="规则集管理" contentClass="p-4 gap-3" closeOnEscape={!props.busy()} closeOnBackdropPress={!props.busy()} onOpenChange={({open})=>providerSheet.set(open)}>
     <View class="flex-row items-center gap-2"><Text class="flex-1 min-w-0 font-semibold text-xl text-foreground">规则集</Text><ToolButton label="更新全部规则集" text={updateInFlight()==="*"?"更新中…":"全部更新"} primary disabled={props.busy()||!providers().length} action={()=>void updateProviders(props)}/></View>
-    <Scroll class="min-h-12 max-h-[420px]" style={{maxHeight:Math.max(130,windowSize().height*.54)}} contentClass="gap-2">
+    <Scroll scrollbar={platform.desktop} class="min-h-12 max-h-[420px]" style={{maxHeight:Math.max(130,windowSize().height*.54)}} contentClass="gap-2">
       {state()?.providerError?<View class="p-3 rounded-xl bg-muted gap-2"><Text class="text-sm text-destructive">{state()?.providerError}</Text><ToolButton label="重试加载规则集" action={()=>void read(props)} disabled={props.busy()}/></View>:null}
       {!providers().length&&!state()?.providerError?<Text class="text-muted-foreground text-sm py-4 text-center">当前配置没有规则集</Text>:null}
       {providers().map(provider=><View class="flex-row items-center gap-2 bg-muted p-3 rounded-xl"><View class="flex-1 min-w-0 gap-1"><Text class="font-semibold text-sm text-foreground">{provider.name}</Text><Text class="text-xs text-muted-foreground">{[provider.behavior,provider.vehicleType,provider.format,typeof provider.ruleCount==="number"?provider.ruleCount+" 条":""].filter(Boolean).join(" · ")}</Text>{provider.updatedAt?<Text class="text-xs text-muted-foreground">{new Date(provider.updatedAt).toLocaleString()}</Text>:null}{result(provider.name)?<Text class={"text-xs "+(result(provider.name)?.ok?"text-primary":"text-destructive")}>{result(provider.name)?.ok?"更新成功":result(provider.name)?.error}</Text>:null}</View><ToolButton label={"更新规则集 "+provider.name} text={updateInFlight()===provider.name||updateInFlight()==="*"?"…":"↻"} disabled={props.busy()} action={()=>void updateProviders(props,provider.name)}/></View>)}
     </Scroll><ToolButton label="关闭规则集" action={()=>providerSheet.set(false)}/>
-  </Sheet>;
+  </FloatingDialog>;
 }
 function RuleCard(props:ToolProps&{row:RuleRow}) {
   const parsed=()=>splitRule(props.row.raw);
@@ -199,7 +200,7 @@ export function RulesPage(props:ToolProps) {
       <ToolButton label="添加规则" text="＋" disabled={props.busy()||!state()?.configured} primary action={()=>openEditor()}/><ToolButton label="规则集" disabled={props.busy()||!state()?.configured} action={()=>{providerResults.set([]);providerSheet.set(true);}}/>
       <Menu {...menuMotion()} trigger={<Button accessibilityLabel="规则页操作" class="w-10 h-11 rounded-full items-center justify-center"><Text class="text-xl text-foreground">⋯</Text></Button>}><Item label="刷新" disabled={props.busy()} action={()=>void read(props)}/><Item label="恢复原始规则" disabled={props.busy()||!state()?.configured} action={()=>void reset()}/></Menu>
     </View>
-    <List testID="rules-list" each={list()} keyExtractor={(item,index)=>item.source+"-"+item.index+"-"+index+"-"+item.raw} estimatedItemSize={74} class="flex-1 min-h-0" contentClass="gap-2" contentStyle={{...pagePadding(0,12),gap:8}} empty={()=><View class="items-center gap-3 py-6"><Text class="text-muted-foreground">{state()?.configured?"暂无匹配规则":state()?"请先选择配置":props.busy()?"正在读取规则":"规则加载失败"}</Text>{!state()&&!props.busy()?<ToolButton label="重新读取规则" action={()=>void read(props)}/>:null}</View>}>{row=><RuleCard {...props} row={row()}/>}</List>
+    <List scrollbar={platform.desktop} testID="rules-list" each={list()} keyExtractor={(item,index)=>item.source+"-"+item.index+"-"+index+"-"+item.raw} estimatedItemSize={74} class="flex-1 min-h-0" contentClass="gap-2" contentStyle={{...pagePadding(0,12),gap:8}} empty={()=><View class="items-center gap-3 py-6"><Text class="text-muted-foreground">{state()?.configured?"暂无匹配规则":state()?"请先选择配置":props.busy()?"正在读取规则":"规则加载失败"}</Text>{!state()&&!props.busy()?<ToolButton label="重新读取规则" action={()=>void read(props)}/>:null}</View>}>{row=><RuleCard {...props} row={row()}/>}</List>
     <EditorSheet {...props}/><ProviderSheet {...props}/>
   </View>;
 }

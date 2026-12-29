@@ -1,6 +1,6 @@
-import { batch, Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize } from "nsh";
+import { batch, Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, host, List, mount, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type PanEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
-import { BackHandler } from "nsh/mobile";
+import { BackHandler, type BackProgressEvent } from "nsh/mobile";
 import { Application, currentWindow, Window } from "nsh/desktop";
 import { flags } from "./flags";
 import { BloomPower, ExitGlobe } from "./dashboard-motion";
@@ -56,6 +56,12 @@ const getPageMotion = (value: Page) => {
   pageMotion.set(value,motion);return motion;
 };
 let pageTurn = 0;
+const linuxSlide = signal(false);
+const tabDrag = createAnimatedValue(0);
+const backProgress = createAnimatedValue(0);
+type Preview = {kind:"tab"|"back"; from:Page; next:Page; direction:number; width:number; turn:number; settling?:boolean};
+const preview = signal<Preview|null>(null);
+let tabCandidate:{from:Page;next:Page;direction:number}|null=null;
 const exitInfo = signal<ExitInfo | null>(null);
 const exitPhase = signal<"idle" | "checking" | "ready" | "failed">("idle");
 let probeKey = "", probeTime = 0;
@@ -143,7 +149,7 @@ function setRuntime(value: Runtime) {
     if("connectionCount" in value)latestDashboardStats.connectionCount=value.connectionCount;
     else if("connections" in value)latestDashboardStats.connectionCount=value.connections?.length??0;
     // Continue sampling off-page, but do not redraw hidden dashboard graphs.
-    if (visibleLayers().includes("dashboard")) publishDashboard();
+    if (page()==="dashboard") publishDashboard();
   });
 }
 function pollScope(value:Page):PollScope {
@@ -260,7 +266,103 @@ async function toggleDesktop(kind: "proxy" | "tun") {
   });
 }
 async function hostAction(name: string) { await run(() => host.call(name, {})); }
-function go(next: Page, pop=false) {
+function resetMotion(value:Page, opacity=0) {
+  const motion=getPageMotion(value);
+  motion.opacity.set(opacity);
+  motion.offset.set(0);
+  motion.scale.set(1);
+}
+function clearPreview() {
+  const state=preview();
+  if(!state)return;
+  ++pageTurn;
+  batch(()=>{
+    resetMotion(page(),1);
+    resetMotion(state.from,state.from===page()?1:0);
+    resetMotion(state.next,state.next===page()?1:0);
+    preview.set(null);
+    visibleLayers.set([page()]);
+    tabDrag.set(0);
+    backProgress.set(0);
+  });
+}
+function finishPreview(state:Preview, commit:boolean) {
+  if(preview()?.turn!==state.turn)return;
+  preview.set({...state,settling:true});
+  const driver=state.kind==="tab"?tabDrag:backProgress;
+  const end=commit?(state.kind==="tab"?-state.direction*state.width:1):0;
+  const duration=state.kind==="tab"?180:commit?120:180;
+  void driver.timing(end,{duration,easing:"easeOut"}).then(()=>{
+    if(preview()?.turn!==state.turn)return;
+    clearPreview();
+  });
+}
+function activatePreview(kind:Preview["kind"],from:Page,next:Page,direction:number) {
+  const state={kind,from,next,direction,width:Math.max(1,windowSize().width-safeArea().left-safeArea().right),turn:++pageTurn};
+  batch(()=>{
+    if(next==="dashboard")publishDashboard();
+    resetMotion(from,1);
+    resetMotion(next,1);
+    preview.set(state);
+    visibleLayers.set(kind==="back"?[next,from]:[from,next]);
+  });
+  return state;
+}
+function beginTabSwipe(event:PanEvent) {
+  tabCandidate=null;
+  if(!isTop(page())||visibleLayers().length!==1||preview())return;
+  // The system's left/right back edges take precedence over the app pager.
+  const x=event.origin.x;
+  if(x<24||x>windowSize().width-24)return;
+  const delta=event.translation.x||event.velocity.x;
+  if(!delta)return;
+  const from=page(), direction=delta<0?1:-1;
+  const next=nav[nav.findIndex(item=>item.page===from)+direction]?.page;
+  if(!next)return;
+  tabCandidate={from,next,direction};
+  if(!reduceMotion())activatePreview("tab",from,next,direction);
+}
+function endTabSwipe(event:PanEvent) {
+  const candidate=tabCandidate;
+  tabCandidate=null;
+  const state=preview();
+  if(!candidate||page()!==candidate.from){
+    if(state?.kind==="tab"&&!state.settling)finishPreview(state,false);
+    if(!state)tabDrag.set(0);
+    return;
+  }
+  const along=-event.translation.x*candidate.direction;
+  const projected=along-event.velocity.x*candidate.direction*.10;
+  const commit=!event.cancelled&&along>30&&(along>windowSize().width*.24||projected>windowSize().width*.36);
+  if(commit){if(!state)tabDrag.set(0);go(candidate.next,false,true);return;}
+  if(state?.kind==="tab")finishPreview(state,false);
+  if(!state)tabDrag.set(0);
+}
+function canPreviewBack() {
+  return !isTop(page())&&!reduceMotion()&&!(page()==="edit"&&editorDirty())&&!(page()==="access"&&accessDirty());
+}
+function predictiveBack(event:BackProgressEvent) {
+  if(event.phase==="start"){
+    if(preview()||visibleLayers().length!==1||!canPreviewBack())return;
+    const history=stack();
+    const target=history[history.length-1]??"dashboard";
+    backProgress.set(0);
+    activatePreview("back",page(),target,event.edge==="right"?-1:1);
+  }
+  const state=preview();
+  if(state?.kind!=="back"||state.settling)return;
+  if(event.phase==="cancel"){finishPreview(state,false);return;}
+  if(event.phase==="end"){
+    // NSH sends BackPress after end. A selection/overlay can consume that
+    // press; settle back in that case, never pop twice on the end event.
+    setTimeout(()=>{
+      if(preview()?.turn===state.turn&&!preview()?.settling)finishPreview(state,false);
+    },120);
+    return;
+  }
+  backProgress.set(Math.max(0,Math.min(1,event.progress)));
+}
+function go(next: Page, pop=false, swiped=false) {
   if (next === page()) return;
   if(page()==="edit" && editorDirty()){
     if(busy())return;
@@ -275,7 +377,11 @@ function go(next: Page, pop=false) {
     void confirmAccessExit(accessProps).then(ok=>{if(ok)go(next,pop);});
     return;
   }
-  const from=page(), turn=++pageTurn;
+  const currentPreview=preview();
+  const continued=currentPreview&&!currentPreview.settling&&currentPreview.from===page()&&currentPreview.next===next&&
+    (swiped&&currentPreview.kind==="tab"||pop&&currentPreview.kind==="back")?currentPreview:null;
+  if(currentPreview&&!continued)clearPreview();
+  const from=page(), turn=continued?.turn??++pageTurn;
   const nextIsTop=isTop(next), fromIsTop=isTop(from);
   const route=!(nextIsTop&&fromIsTop);
   const fresh=getPageMotion(next);
@@ -283,42 +389,68 @@ function go(next: Page, pop=false) {
   const direction=route?(pop?-1:1):(nav.findIndex(item=>item.page===next)>=nav.findIndex(item=>item.page===from)?1:-1);
   const width=windowSize().width-(wide()?210:0);
   const slide=!route&&tabAnimation()==="slide";
+  const linuxFade=platform.os==="linux"&&!slide;
+  // The connections page already has real history from every background
+  // poll. Let its short GTK fade finish before requesting another snapshot
+  // (the regular polling loop continues unchanged).
+  const refreshAfterFade=linuxFade&&!reduceMotion()&&next==="connections";
   batch(()=>{
     if(!pop) stack.set(nextIsTop?[]:[...stack(),from]);
     if(nextIsTop&&!visitedTabs().includes(next))visitedTabs.set([...visitedTabs(),next]);
     notice.set("");
     if(next==="dashboard")publishDashboard();
     if(next==="proxies")proxiesLoading.set(true);
+    if(continued){page.set(next);return;}
+    linuxSlide.set(platform.os==="linux"&&slide&&!reduceMotion());
     if(reduceMotion()) {
-      page.set(next);visibleLayers.set([next]);fresh.opacity.set(1);fresh.offset.set(0);fresh.scale.set(1);
-      for(const value of activeLayers)if(value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
+      page.set(next);visibleLayers.set([next]);resetMotion(next,1);
+      for(const value of activeLayers)if(value!==next)resetMotion(value);
       return;
     }
-    // Fast navigation can interrupt an exiting route. Cancel older layers so
-    // the compositor never animates more than the outgoing and incoming page.
-    for(const value of activeLayers)if(value!==from&&value!==next){const motion=getPageMotion(value);motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);}
-    if(!activeLayers.includes(next)){fresh.opacity.set(slide?1:0);fresh.offset.set(slide?direction*width:0);fresh.scale.set(route?(pop?1.04:.86):1);}
+    for(const value of activeLayers)if(value!==from&&value!==next)resetMotion(value);
+    // NSH GTK places animated transformed widgets through queue_allocate and
+    // ancestor scaling disables cached rounded shadows/clips. Fade in an
+    // opaque incoming surface over the static outgoing page instead.
+    if(linuxFade){
+      resetMotion(from,1);resetMotion(next);
+    }else{
+      const outgoing=getPageMotion(from);
+      if(slide){
+        outgoing.opacity.set(1);outgoing.scale.set(1);
+        fresh.opacity.set(1);fresh.scale.set(1);
+        if(!activeLayers.includes(next))fresh.offset.set(direction*width);
+      }else{
+        outgoing.offset.set(0);fresh.offset.set(0);
+        if(!route){outgoing.scale.set(1);fresh.scale.set(1);}
+        if(!activeLayers.includes(next)){
+          fresh.opacity.set(0);fresh.scale.set(route?(pop?1.04:.86):1);
+        }
+      }
+    }
     page.set(next);
     visibleLayers.set([from,next]);
   });
-  if(!reduceMotion()){
-    const duration=route?340:slide?300:220;
+  if(continued)finishPreview(continued,true);
+  if(!continued&&!reduceMotion()){
+    const duration=linuxFade?220:route?340:slide?300:220;
     const easing: [number,number,number,number]=route?[.18,.82,.22,1]:slide?[0,0,.58,1]:[.42,0,.58,1];
     const motion=getPageMotion(from);
-    void Promise.all([
-      motion.opacity.timing(slide?1:0,{duration,easing}),
-      motion.offset.timing(slide?-direction*width:0,{duration,easing}),
-      motion.scale.timing(route?(pop?.86:.96):1,{duration,easing}),
+    const jobs=linuxFade?[fresh.opacity.timing(1,{duration,easing})]:slide?[
+      motion.offset.timing(-direction*width,{duration,easing}),
+      fresh.offset.timing(0,{duration,easing})
+    ]:route?[
+      motion.opacity.timing(0,{duration,easing}),
+      motion.scale.timing(pop?.86:.96,{duration,easing}),
       fresh.opacity.timing(1,{duration,easing}),
-      fresh.offset.timing(0,{duration,easing}),
       fresh.scale.timing(1,{duration,easing})
-    ]).then(()=>{
+    ]:[motion.opacity.timing(0,{duration,easing}),fresh.opacity.timing(1,{duration,easing})];
+    void Promise.all(jobs).then(()=>{
       if(turn!==pageTurn)return;
-      visibleLayers.set([next]);
-      motion.opacity.set(0);motion.offset.set(0);motion.scale.set(1);
+      batch(()=>{visibleLayers.set([next]);resetMotion(from);resetMotion(next,1);linuxSlide.set(false);});
+      if(refreshAfterFade)void refresh();
     });
   }
-  if(next==="dashboard"||next==="proxies"||next==="connections"||next==="logs")void refresh();
+  if(!refreshAfterFade&&(next==="dashboard"||next==="proxies"||next==="connections"||next==="logs"))void refresh();
 }
 function back() {
   if(page()==="edit" && editorDirty()){
@@ -402,8 +534,13 @@ function SwitchRow(props: { label: string; checked: boolean; detail?: string; on
     <View class={"w-14 h-8 rounded-full p-1 flex-row " + (props.checked ? primary + " justify-end" : "bg-muted justify-start")}><View class="w-6 h-6 rounded-full bg-card" /></View>
   </Button>;
 }
+const swipeActivation={activeOffsetX:14,failOffsetY:12};
+const proxyHeaderSwipe=()=>isAndroid&&page()==="proxies"&&groups().length>1;
+const wholeTabSwipe=()=>isAndroid&&isTop(page())&&!proxyHeaderSwipe();
 function Header(props: { value: Page }) {
-  return <View testID="page-header" class={"h-[60px] px-5 " + line} style={{pointerEvents:"box-none"}}>
+  const swipe=()=>proxyHeaderSwipe()&&props.value===page();
+  return <View testID="page-header" pan={swipe()?{x:tabDrag}:undefined} panActivation={swipe()?swipeActivation:undefined}
+    onPanStart={swipe()?beginTabSwipe:undefined} onPanEnd={swipe()?endTabSwipe:undefined} class={"h-[60px] px-5 " + line} style={{pointerEvents:"box-none"}}>
     <View class={row + " flex-1 min-w-0"}>{!isTop(props.value) ? <Button accessibilityLabel="返回" class="w-11 h-11 rounded-full items-center justify-center" onPress={back}><Glyph name="back" tone={ink}/></Button> : null}<Text class={"text-[24px] font-semibold flex-1 " + ink}>{titles[props.value]}</Text></View>
     {props.value === "profiles" ? <ProfileHeaderActions {...profileProps}/> : props.value==="access"?<AccessHeaderActions {...accessProps}/>:
       (["dashboard","connections","logs","rules"].includes(props.value)?<Button accessibilityLabel="刷新" class="w-11 h-11 rounded-full items-center justify-center active:opacity-60" onPress={async () => { await refresh(); if (props.value === "dashboard") void checkExit(true); }} disabled={busy()}><Glyph name="refresh" tone={ink}/></Button>:null)}
@@ -507,7 +644,7 @@ function DashboardGroupsCard() {
   </View>;
 }
 function Dashboard() {
-  return <Scroll testID="dashboard-scroll" class="flex-1 min-h-0 min-w-0" contentClass="p-3 gap-3" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:12}}>
+  return <Scroll testID="dashboard-scroll" scrollbar={platform.desktop} class="flex-1 min-h-0 min-w-0" contentClass="p-3 gap-3" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:12}}>
     {wide()?<View class="flex-row gap-3 flex-none"><View class="flex-1 min-w-0"><StatusCard/></View><View class="flex-1 min-w-0"><SpeedCard/></View></View>:<>
       <View class="flex-none w-full min-w-0"><StatusCard/></View><View class="flex-none w-full min-w-0"><SpeedCard/></View>
     </>}
@@ -648,6 +785,30 @@ function Screen(props: { value: Page }) {
     {overlaysHeader()?<View class="absolute top-0 left-0 right-0" style={{pointerEvents:"box-none",zIndex:10}}>{heading()}</View>:null}
   </View>;
 }
+function PageLayer(props:{value:Page}) {
+  const motion=getPageMotion(props.value);
+  const gestureOffset=computed(()=>{
+    const state=preview();
+    if(!state||props.value!==state.from&&props.value!==state.next)return null;
+    if(state.kind==="back")return props.value===state.from?backProgress.mul(state.direction*state.width*.16):null;
+    const drag=tabDrag.interpolate({inputRange:[-state.width,0,state.width],outputRange:state.direction===1?[-state.width,0,0]:[0,0,state.width]});
+    return props.value===state.from?drag:drag.add(state.direction*state.width);
+  });
+  const gestureScale=computed(()=>{
+    const state=preview();
+    if(state?.kind!=="back")return null;
+    if(props.value===state.from)return backProgress.interpolate({inputRange:[0,1],outputRange:[1,.88]});
+    if(props.value===state.next)return backProgress.interpolate({inputRange:[0,1],outputRange:[.96,1]});
+    return null;
+  });
+  return <View testID={"page-"+props.value} class="absolute inset-0 bg-background"
+    accessibilityElementsHidden={props.value!==page()} importantForAccessibility={props.value===page()?"auto":"no-hide-descendants"}
+    style={{display:visibleLayers().includes(props.value)?"flex":"none",opacity:motion.opacity,
+      transform:platform.os==="linux"?(linuxSlide()?[{translateX:motion.offset}]:undefined):[{translateX:gestureOffset()??motion.offset},{scale:gestureScale()??motion.scale}],
+      pointerEvents:props.value===page()?"auto":"none",paddingBottom:!wide()&&isTop(props.value)&&!preferences().floating?safeArea().bottom+62:0,zIndex:visibleLayers().indexOf(props.value)}}>
+    <Screen value={props.value}/>
+  </View>;
+}
 function App() {
   if (desktop) currentWindow().set({title:"Relay"});
   effect(() => {
@@ -657,10 +818,14 @@ function App() {
     const off = host.on("refresh", () => void refresh());
     cleanup(() => { clearInterval(timer); off(); });
   });
-  if (isAndroid) BackHandler.on("press", () => {
-    if (page() === "dashboard") return false;
-    if (isTop(page())) go("dashboard"); else back();
-    return true;
+  if(isAndroid) effect(()=>{
+    if(page()==="dashboard")return;
+    const press=BackHandler.on("press",()=>{
+      if(isTop(page()))go("dashboard");else back();
+      return true;
+    });
+    const progress=canPreviewBack()?BackHandler.on("progress",predictiveBack):undefined;
+    cleanup(()=>{press();progress?.();});
   });
   effect(()=>{
     const dark=colorScheme()==="dark", background=palette().page;
@@ -668,13 +833,11 @@ function App() {
   });
   return <View class="flex-1 bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
     <View class={wide() ? "flex-1 min-h-0 flex-row" : "flex-1 min-h-0"}>{wide() ? <Nav/> : null}
-      <View class="flex-1 min-h-0 min-w-0 relative overflow-hidden" testID="page-stack">
+      <View class="flex-1 min-h-0 min-w-0 relative overflow-hidden" testID="page-stack"
+        pan={wholeTabSwipe()?{x:tabDrag}:undefined} panActivation={wholeTabSwipe()?swipeActivation:undefined}
+        onPanStart={wholeTabSwipe()?beginTabSwipe:undefined} onPanEnd={wholeTabSwipe()?endTabSwipe:undefined}>
         <Each of={mountedPages()} key={value => value}>
-          {value => <View testID={"page-"+value()} class="absolute inset-0"
-            accessibilityElementsHidden={value()!==page()} importantForAccessibility={value()===page()?"auto":"no-hide-descendants"}
-            style={{display:visibleLayers().includes(value())?"flex":"none",opacity:getPageMotion(value()).opacity,transform:[{translateX:getPageMotion(value()).offset},{scale:getPageMotion(value()).scale}],pointerEvents:value()===page()?"auto":"none",paddingBottom:!wide()&&isTop(value())&&!preferences().floating?safeArea().bottom+62:0,zIndex:visibleLayers().indexOf(value())}}>
-            <Screen value={value()}/>
-          </View>}
+          {value => <PageLayer value={value()}/>}
         </Each>
       </View>
       {wide()?null:<Nav/>}

@@ -66,6 +66,21 @@ test("Linux route motion keeps the work of off-screen lists bounded", async () =
   expect(afterNav.mountItems-beforeNav.mountItems).toBeLessThan(1800);
   expect(afterNav.layouts-beforeNav.layouts).toBeLessThan(1000);
   expect(app.shows("id:about-github")).toBe(true);
+  await app.press("label:返回");
+  await app.wait(400);
+  const beforeRequests=app.workCounts(), callsBefore=calls.length;
+  app.clock!.pause();
+  await app.press("text:请求");
+  // The real connection history is already populated while on Tools/About.
+  // No immediate redundant fetch or mutation of the large list during fade.
+  const openingRequests=app.workCounts();
+  console.log("PERF requests entry",JSON.stringify({beforeRequests,openingRequests,callsBefore,callsDuring:calls.length}));
+  expect(calls.length).toBe(callsBefore);
+  await app.clock!.runFor(400);
+  app.clock!.resume();
+  await app.waitFor("id:connection-c1");
+  expect(calls.length).toBeGreaterThan(callsBefore);
+  console.log("PERF requests settled",JSON.stringify(app.workCounts()));
 },60000);
 
 
