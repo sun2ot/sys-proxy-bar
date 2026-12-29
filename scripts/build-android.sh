@@ -18,13 +18,15 @@ nsh_version=v0.11.1
 read -ra abis <<< "${RELAY_ANDROID_ABIS:-arm64-v8a x86_64}"
 app_package="${RELAY_ANDROID_PACKAGE:-net.relay.client}"
 case "$app_package" in
-    net.relay.client|net.relay.client.beta) ;;
+    net.relay.client|net.relay.client.beta|net.relay.client.ci) ;;
     *) echo "Unsupported application package: $app_package" >&2; exit 1 ;;
 esac
 debug=true
 if [[ "${1:-}" == --release ]]; then debug=false; fi
 [[ -x "$ndk/clang" && -f "$android" && -x "$tools/aapt2" ]]
-[[ "$(nsh --version)" == "nsh ${nsh_version#v} "* ]]
+if [[ -z "${RELAY_NSH_BUNDLE_DIR:-}" ]]; then
+    [[ "$(nsh --version)" == "nsh ${nsh_version#v} "* ]]
+fi
 mkdir -p "$cache" "$components/assets" "$components/nsh"
 
 get_asset() {
@@ -43,7 +45,12 @@ cp LICENSE notices/nsh-LICENSE-APACHE.txt notices/circle-flags-LICENSE.txt notic
 unzip -p "$cache/nsh-embed-android-$nsh_version.zip" nsh-embed-android/nsh.aar > "$components/nsh/nsh.aar"
 unzip -p "$components/nsh/nsh.aar" classes.jar > "$components/nsh/classes.jar"
 rm -rf "$components/assets/nsh"
-nsh build ui --release --out "$components/assets/nsh"
+if [[ -n "${RELAY_NSH_BUNDLE_DIR:-}" ]]; then
+    cp -a "$RELAY_NSH_BUNDLE_DIR" "$components/assets/nsh"
+else
+    nsh build ui --release --out "$components/assets/nsh"
+fi
+[[ -f "$components/assets/nsh/bundle.nshc" ]]
 unzip -qo "$cache/mihomo-$revision.zip" -d "$cache"
 for abi in "${abis[@]}"; do
     case "$abi" in
@@ -72,6 +79,7 @@ done
 output="$root/build/android"
 artifact=Relay
 if [[ "$app_package" == net.relay.client.beta ]]; then artifact=Relay-beta; fi
+if [[ "$app_package" == net.relay.client.ci ]]; then artifact=Relay-ci; fi
 if ! "$debug"; then output="$root/build/android-signing"; fi
 mkdir -p "$output"
 stage=$(mktemp -d "$output/package-XXXXXXXX")
@@ -81,8 +89,8 @@ mkdir -p "$stage/classes" "$stage/dex" "$stage/generated"
 extra=()
 if "$debug"; then extra+=(--debug-mode); fi
 manifest="$source/AndroidManifest.xml"
-if [[ "$app_package" == net.relay.client.beta ]]; then
-    # Keep Kotlin/Java resource and JNI namespaces while installing in parallel.
+if [[ "$app_package" != net.relay.client ]]; then
+    # Keep Java resource and JNI namespaces while installing in parallel.
     python3 - "$manifest" "$stage/AndroidManifest.xml" "$app_package" <<'PYMANIFEST'
 import sys, xml.etree.ElementTree as ET
 source, output, package = sys.argv[1:]
@@ -99,7 +107,7 @@ for element in root:
         if name.startswith(original + '.'):
             element.set(a('name'), package + name[len(original):])
 application = root.find('application')
-application.set(a('label'), 'Relay Beta')
+application.set(a('label'), 'Relay Beta' if package.endswith('.beta') else 'Relay CI')
 for element in application:
     if element.tag in ('activity', 'activity-alias', 'service', 'receiver', 'provider'):
         for attribute in ('name', 'targetActivity'):
@@ -117,6 +125,15 @@ fi
 mapfile -d '' sources < <(find "$source/java" "$stage/generated" -name '*.java' -print0)
 "$JAVA_HOME/bin/javac" -encoding UTF-8 --release 8 -classpath "$android:$components/nsh/classes.jar" \
     -d "$stage/classes" "${sources[@]}"
+if [[ "${RELAY_RUN_ANDROID_TESTS:-0}" == 1 ]]; then
+    mkdir -p "$stage/tests"
+    tests=("$root/apps/android/tests/"*Test.java)
+    test_cp="$android:$components/nsh/classes.jar:$stage/classes"
+    "$JAVA_HOME/bin/javac" -encoding UTF-8 --release 8 -classpath "$test_cp" -d "$stage/tests" "${tests[@]}"
+    for test in "${tests[@]}"; do
+        "$JAVA_HOME/bin/java" -cp "$test_cp:$stage/tests" "net.relay.client.$(basename "$test" .java)"
+    done
+fi
 "$JAVA_HOME/bin/jar" cf "$stage/classes.jar" -C "$stage/classes" .
 dex_mode=--debug
 if ! "$debug"; then dex_mode=--release; fi
@@ -139,6 +156,7 @@ if ! "$debug"; then
 fi
 key_name=debug.keystore
 if [[ "$app_package" == net.relay.client.beta ]]; then key_name=beta-debug.keystore; fi
+if [[ "$app_package" == net.relay.client.ci ]]; then key_name=ci-debug.keystore; fi
 key="${RELAY_DEBUG_KEYSTORE:-$root/build/signing/$key_name}"
 if [[ ! -f "$key" ]]; then
     if [[ "$app_package" == net.relay.client.beta && "${RELAY_CREATE_BETA_DEBUG_KEY:-0}" != 1 ]]; then

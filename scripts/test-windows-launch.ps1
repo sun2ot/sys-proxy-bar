@@ -117,6 +117,15 @@ $tray = [IntPtr]::Zero
 $bundle = Join-Path $install 'nsh\bundle.nshc'
 $missing = "$bundle.smoke-hidden"
 try {
+    if ($env:RELAY_BUNDLE_SHA -and (Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RELAY_BUNDLE_SHA) {
+        throw 'Installed NSH bytecode differs from tested release bundle'
+    }
+    foreach ($file in 'GeoIP.dat','GeoSite.dat','Country.mmdb','GeoLite2-ASN.mmdb') {
+        $geo = Join-Path $install "geo/$file"
+        if (!(Test-Path -LiteralPath $geo -PathType Leaf) -or (Get-Item $geo).Length -le 0) {
+            throw "Installed Geo resource missing: $file"
+        }
+    }
     Start-Process $shortcut
     $tray = Wait-Until 'real tray host' {
         $h = [RelayWindowSmoke]::Find('RelayClientTray','RelayClientTray',0,$false)
