@@ -234,7 +234,28 @@ fn live_preview_delay_runs_off_lock_and_rejects_stale_route() -> Result<()> {
         "profile-activate",
         json!({"id":created["profiles"][0]["id"]}),
     )?;
-    run(&shared, "snapshot", json!({"scope":"summary"}))?;
+    let (url, waiting, release, producer) = delayed_feed("mode: rule\n", 200);
+    let worker_shared = shared.clone();
+    let pending = thread::spawn(move || {
+        run(
+            &worker_shared,
+            "profile-create",
+            json!({"source":"subscription","name":"Remote","url":url}),
+        )
+    });
+    waiting.recv_timeout(Duration::from_secs(5))?;
+    let preview = run(&shared, "snapshot", json!({"scope":"summary"}))?;
+    assert_eq!(preview["status"]["running"], false);
+    assert_eq!(preview["runtime"]["groupSummaries"][0]["name"], "pick");
+    release.send(())?;
+    assert_eq!(
+        pending.join().unwrap()?["profiles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    producer.join().unwrap();
 
     for stale in [false, true] {
         let (url, waiting, release, producer) = delayed_feed("", 204);

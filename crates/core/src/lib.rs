@@ -334,6 +334,10 @@ impl Engine {
 
     pub fn stop(&mut self) {
         self.cancel_deferred();
+        self.stop_owned_core();
+    }
+
+    fn stop_owned_core(&mut self) {
         self.preview = false;
         self.preview_error = None;
         self.started_at = None;
@@ -524,7 +528,13 @@ impl Engine {
             return Ok(());
         }
         ensure!(!self.tun && self.fd.is_none(), "请先断开 VPN/TUN");
-        self.stop();
+        // The first isolated preview does not change the network route of a
+        // pending direct subscription. Replacing an existing/dead core does.
+        if self.child.is_some() {
+            self.stop();
+        } else {
+            self.stop_owned_core();
+        }
         reserve_port(
             "Mihomo 控制器",
             Some(self.controller),
