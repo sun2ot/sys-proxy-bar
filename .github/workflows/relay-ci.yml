@@ -68,7 +68,7 @@ jobs:
         run: |
           nsh --version
           nsh check ui
-          nsh test ui/*.test.tsx
+          nsh test ui/*.test.tsx --release
       - name: Build the common release UI once
         id: bundle
         run: |

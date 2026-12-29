@@ -71,6 +71,8 @@ scripts/           构建、安装包及平台验证
 - 出口 IP 查询会向 HTTPS IP 查询服务公开请求出口 IP，不上传订阅或控制器令牌。运行中通过核心探测，失败时不会降级为直接连接。
 - 数据位置：Windows 为 `%LOCALAPPDATA%\RelayClient`；Linux 为 `${XDG_DATA_HOME:-$HOME/.local/share}/relay`；Android 为应用私有目录。
 
+性能实测、跨平台边界及技术债详见 [工程审计与性能基线](docs/ENGINEERING.md)。
+
 ## 从源码构建
 
 需要 Rust 1.97+、Native Shell **0.11.1**。构建脚本下载并校验固定版本的上游组件，平台按照各自 Cargo feature 与 target 编译。

@@ -39,6 +39,7 @@ if test -x /proxy-test; then
   install -d -m 700 -o relayqa -g relayqa /tmp/relay-proxy-config
   runuser -u relayqa -- touch /tmp/relay-proxy-config/relay-proxy-test
   runuser -u relayqa -- env HOME=/home/relayqa XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME=/tmp/relay-proxy-config GSETTINGS_BACKEND=keyfile dbus-run-session -- /proxy-test --ignored --exact proxy::tests::kde_proxy_retargets_and_restores_owned_settings --nocapture | tee /out/proxy-ownership.txt
+  runuser -u relayqa -- env HOME=/home/relayqa XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME=/tmp/relay-proxy-config GSETTINGS_BACKEND=keyfile dbus-run-session -- /proxy-test --ignored --exact proxy::tests::gnome_batches_preserve_original_gvariant_values --nocapture | tee /out/proxy-batches.txt
 fi
 export QT_QPA_PLATFORM=xcb
 export GDK_BACKEND=x11
