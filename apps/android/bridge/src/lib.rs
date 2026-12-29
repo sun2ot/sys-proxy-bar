@@ -33,12 +33,14 @@ pub extern "system" fn Java_net_relay_client_Client_command(
                 .set(shared)
                 .map_err(|_| anyhow::anyhow!("客户端重复初始化"))?;
         }
+        if operation == 0 {
+            return Ok(String::new());
+        }
         let shared = CLIENT.get().unwrap();
         let mut engine = shared
             .lock()
             .map_err(|_| anyhow::anyhow!("运行状态不可用"))?;
         match operation {
-            0 => Ok(String::new()),
             2 => {
                 anyhow::ensure!(fd >= 0, "VPN 文件描述符无效");
                 engine.attach_vpn(fd)?;
@@ -75,10 +77,7 @@ pub extern "system" fn Java_net_relay_client_Client_nativeCommand(
         let request: serde_json::Value = serde_json::from_str(&request)?;
         let command = request["command"].as_str().context("缺少操作名称")?;
         let shared = CLIENT.get().context("客户端未初始化")?;
-        let mut engine = shared
-            .lock()
-            .map_err(|_| anyhow::anyhow!("运行状态不可用"))?;
-        let response = engine.native_command(command, request["params"].clone())?;
+        let response = Engine::execute_native(shared, command, request["params"].clone())?;
         Ok(serde_json::to_string(&response)?)
     })()
     .and_then(|text| env.new_string(text).context("无法返回客户端状态"));

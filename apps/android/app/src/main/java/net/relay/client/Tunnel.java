@@ -69,7 +69,7 @@ public final class Tunnel extends VpnService {
       establish(builder(routing, network, installed), routing, network, installed);
     } catch (IOException | RuntimeException error) {
       // The previous UID set is no longer the requested policy after install/remove.
-      Client.lastError = "应用名单已失效，VPN 已断开：" + error.getMessage();
+      Client.setError("应用名单已失效，VPN 已断开：" + error.getMessage());
       stopTunnel(0);
     }
   }
@@ -89,7 +89,7 @@ public final class Tunnel extends VpnService {
     try {
       context.startForegroundService(new Intent(context, Tunnel.class));
     } catch (IllegalStateException error) {
-      Client.lastError = "无法从当前位置启动 VPN，请打开 Relay 后重试";
+      Client.setError("无法从当前位置启动 VPN，请打开 Relay 后重试");
       setState(context, State.OFF);
     }
   }
@@ -119,12 +119,12 @@ public final class Tunnel extends VpnService {
             Map<String, Integer> installed = saved.resolve(this);
             establish(builder(saved, network, installed), saved, network, installed);
             active = this;
-            Client.lastError = "";
+            Client.setError("");
             setState(this, State.CONNECTED);
             startForeground(1, connectionNotification(true));
             handler.postDelayed(checkCore, 3000);
           } catch (Exception error) {
-            Client.lastError = error.getMessage();
+            Client.setError(error.getMessage());
             stopTunnel(startId);
           }
         });
@@ -234,9 +234,9 @@ public final class Tunnel extends VpnService {
         handler.postDelayed(checkCore, 3000);
         return;
       }
-      Client.lastError = "Mihomo 已停止，VPN 已断开";
+      Client.setError("Mihomo 已停止，VPN 已断开");
     } catch (Exception error) {
-      Client.lastError = error.getMessage();
+      Client.setError(error.getMessage());
     }
     stopTunnel(0);
   }
@@ -260,7 +260,7 @@ public final class Tunnel extends VpnService {
     try (ParcelFileDescriptor closing = device) {
       Client.call(this, 3, -1);
     } catch (Exception error) {
-      Client.lastError = error.getMessage();
+      Client.setError(error.getMessage());
     } finally {
       device = null;
       appliedPackages = null;

@@ -22,8 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -46,52 +44,32 @@ final class AppRoutingBridge {
       | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS;
 
   private final Home activity;
-  private final ExecutorService packages = Executors.newFixedThreadPool(2);
   private NshHostReply permissionReply;
 
   AppRoutingBridge(Home activity, NshView view) {
     this.activity = activity;
-    view.handle("app-routing.read", (data, reply) -> packages.execute(() -> {
-      try {
-        reply.resolve(read());
-      } catch (Exception error) {
-        reply.reject(error.getMessage());
-      }
+    view.handle("app-routing.read", (data, reply) -> activity.dispatch(Client.packages, reply, this::read));
+    view.handle("app-routing.save", (data, reply) -> activity.dispatch(Client.worker, reply, () -> {
+      JSONObject value = request(data);
+      AppRouting.Mode preferred = AppRouting.Mode.valueOf(value.getString("preferredMode"));
+      if (preferred == AppRouting.Mode.ALL) throw new IllegalArgumentException("无效的访问控制模式");
+      AppRouting.Mode mode = value.getBoolean("enabled") ? preferred : AppRouting.Mode.ALL;
+      AppRouting next = new AppRouting(mode, preferred, names(value, "allowed"), names(value, "excluded"));
+      Set<String> unavailable = Tunnel.saveRouting(activity, next);
+      Map<String, Object> saved = policy(next);
+      saved.put("unavailable", new ArrayList<>(new TreeSet<>(unavailable)));
+      return saved;
     }));
-    view.handle("app-routing.save", (data, reply) -> Client.worker.execute(() -> {
-      try {
-        JSONObject value = request(data);
-        AppRouting.Mode preferred = AppRouting.Mode.valueOf(value.getString("preferredMode"));
-        if (preferred == AppRouting.Mode.ALL) throw new IllegalArgumentException("无效的访问控制模式");
-        AppRouting.Mode mode = value.getBoolean("enabled") ? preferred : AppRouting.Mode.ALL;
-        AppRouting next = new AppRouting(mode, preferred, names(value, "allowed"), names(value, "excluded"));
-        Set<String> unavailable = Tunnel.saveRouting(activity, next);
-        Map<String, Object> saved = policy(next);
-        saved.put("unavailable", new ArrayList<>(new TreeSet<>(unavailable)));
-        reply.resolve(saved);
-      } catch (Exception error) {
-        reply.reject(error.getMessage());
+    view.handle("app-routing.icon", (data, reply) -> activity.dispatch(Client.packages, reply,
+        () -> icon(request(data).getString("packageName"))));
+    view.handle("app-routing.classify", (data, reply) -> activity.dispatch(Client.packages, reply, () -> {
+      Set<String> names = names(request(data), "packages");
+      List<String> domestic = new ArrayList<>();
+      PackageManager manager = activity.getPackageManager();
+      for (String name : names) {
+        if (isDomestic(manager, name)) domestic.add(name);
       }
-    }));
-    view.handle("app-routing.icon", (data, reply) -> packages.execute(() -> {
-      try {
-        reply.resolve(icon(request(data).getString("packageName")));
-      } catch (Exception error) {
-        reply.reject(error.getMessage());
-      }
-    }));
-    view.handle("app-routing.classify", (data, reply) -> packages.execute(() -> {
-      try {
-        Set<String> names = names(request(data), "packages");
-        List<String> domestic = new ArrayList<>();
-        PackageManager manager = activity.getPackageManager();
-        for (String name : names) {
-          if (isDomestic(manager, name)) domestic.add(name);
-        }
-        reply.resolve(domestic);
-      } catch (Exception error) {
-        reply.reject(error.getMessage());
-      }
+      return domestic;
     }));
     view.handle("app-routing.permission", (data, reply) -> {
       if (permissionGranted()) {
@@ -148,7 +126,7 @@ final class AppRoutingBridge {
 
   void close() {
     if (permissionReply != null) permissionReply.reject("界面已关闭");
-    packages.shutdownNow();
+    permissionReply = null;
   }
 
   private Map<String, Object> policy(AppRouting routing) {

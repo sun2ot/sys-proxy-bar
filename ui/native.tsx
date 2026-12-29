@@ -64,6 +64,7 @@ const busy = signal(false);
 let polling: Promise<void> | undefined;
 let pollingScope: PollScope | undefined;
 let refreshQueued = false;
+let refreshDuringWork = false;
 const ready = signal(false);
 const notice = signal("");
 const failure = signal("");
@@ -182,7 +183,7 @@ async function checkExit(force = false) {
   }
 }
 async function refresh() {
-  if (busy()) return;
+  if (busy()&&!refreshDuringWork) return;
   const scope=pollScope(page());
   if (polling) {
     if(scope!==pollingScope)refreshQueued=true;
@@ -205,12 +206,13 @@ async function refresh() {
     pollingScope=undefined;
     const queued=refreshQueued;
     refreshQueued=false;
-    if(!busy()&&queued)void refresh();
+    if((!busy()||refreshDuringWork)&&queued)void refresh();
     if(!busy()&&!failure())void checkExit();
   }
 }
-async function run<T>(work: () => Promise<T>, success = "") {
+async function run<T>(work: () => Promise<T>, success = "", deferred = false) {
   if (busy()) return;
+  refreshDuringWork=deferred;
   busy.set(true);
   notice.set("");
   try {
@@ -220,19 +222,29 @@ async function run<T>(work: () => Promise<T>, success = "") {
     return value;
   } catch (error) { notice.set(errorText(error)); return undefined; }
   finally {
+    refreshDuringWork=false;
     busy.set(false);
     if(page()==="proxies"&&proxiesLoading())void refresh();
     if(!failure())void checkExit();
   }
 }
 async function mutate(name: string, params: Record<string, unknown> = {}, success = "") {
-  const result = await run(async () => {
+  // These commands prepare and perform external IO outside the shared core
+  // lock. Keep status polling active, but continue blocking conflicting UI
+  // mutations until the command and its final snapshot both settle.
+  const deferred=["profile-refresh","profile-meta-save","geo-update","proxy-delay","proxy-node-delay"].includes(name)
+    || (name==="profile-create"&&params.source==="subscription");
+  return await run(async () => {
     const value = await command<unknown>(name, params);
-    if (name === "proxy-delay" || name === "proxy-node-delay") setRuntime(value as Runtime);
-    else setSnapshot(await getSnapshot());
+    if(deferred){
+      // A poll may have captured pre-commit state. Drain it before asking
+      // for the authoritative post-commit snapshot, never overwrite it later.
+      refreshDuringWork=false;
+      if(polling)await polling;
+    }
+    setSnapshot(await getSnapshot());
     return value;
-  }, success);
-  return result;
+  }, success, deferred);
 }
 async function toggleVpn() {
   await run(async () => {
