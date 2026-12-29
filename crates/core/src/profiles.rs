@@ -304,6 +304,7 @@ impl Engine {
         Ok(self.status())
     }
 
+    #[cfg(feature = "legacy-web")]
     pub(crate) fn apply_sync(&mut self, yaml: String, subscription: String) -> Result<()> {
         let mut next = self.profiles.clone();
         let current = next.active.as_ref().and_then(|active| {
