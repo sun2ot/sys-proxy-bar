@@ -71,7 +71,7 @@ Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据�
 | pkexec、Polkit 认证代理、libcap2-bin、Python、CA 证书 | TUN 授权和受控提权工具，不强推重复 KDE 认证代理 |
 | systemd | 用户服务、状态恢复与开机自启动 |
 
-移除直接 `xdg-utils`（NSH URL 使用 GTK/GIO，不使用未配置的传入 URL 关联）及 Ubuntu Essential 的冗余 `util-linux` 声明（仍有系统自带 runuser）。Xvfb/Openbox/ImageMagick/strace/Plasma workspace 属于一次性原生 CI 测试环境，不属于发行包 Depends。普通包不再包含 zashboard 网页资源、同步旧依赖和备用网页渲染；Linux launcher 有效普通/构建依赖树从用户最新 main 的 147 项（移除 fs2 后 146 项）降至 122 项（含 Rust 构建依赖计数，非 apt 软件包数量）。使用同一批实际 launcher/NSH 二进制、Mihomo/Geo 资源进行 DEB 打包 A/B，单独移除旧网页资源使包从 72,064,586 B 降至 62,524,440 B（约 9.1 MiB），安装空间少 11,895 KiB；不是最终版本的跨版本体积对比。
+移除直接 `xdg-utils`（NSH URL 使用 GTK/GIO，不使用未配置的传入 URL 关联）及 Ubuntu Essential 的冗余 `util-linux` 声明（仍有系统自带 runuser）。Xvfb/Openbox 和轻量 LXQt Panel（仅启用 SNI）属于一次性原生 CI 测试环境，不属于发行包 Depends；日常 CI 不再安装 ImageMagick、strace 或完整 Plasma workspace。普通包不再包含 zashboard 网页资源、同步旧依赖和备用网页渲染；Linux launcher 有效普通/构建依赖树从用户最新 main 的 147 项（移除 fs2 后 146 项）降至 122 项（含 Rust 构建依赖计数，非 apt 软件包数量）。使用同一批实际 launcher/NSH 二进制、Mihomo/Geo 资源进行 DEB 打包 A/B，单独移除旧网页资源使包从 72,064,586 B 降至 62,524,440 B（约 9.1 MiB），安装空间少 11,895 KiB；不是最终版本的跨版本体积对比。
 
 | 组件 | 此版决策 |
 | --- | --- |
@@ -94,4 +94,4 @@ Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据�
 4. **Windows 提权隔离。** 当前 TUN 提权会提升桌面宿主，长期应将最小权限操作迁入经过审核的独立辅助程序，并限制其加载的安装资源；此改造需单独进行管理员/普通用户与升级兼容测试。
 5. **Linux 后台观察。** `kreadconfig6` 只提供单键读取；在验证原生订阅机制或 KConfig API 前保留实际读回，不以脆弱的配置文本解析牺牲代理恢复正确性。
 
-统一流水线构建同一份 NSH release bundle，分别编译显式 Win/Linux/Android features，验证真实核心、原生桌面安装/退出/恢复、Android APK 版本/签名/ABI/对齐/资源，并产生各平台安装包。桌面安装回归还记录实际宿主、渲染器及 Mihomo 进程各自的启动常驻内存（Linux RSS、Windows 工作集/私有内存），供后续同环境版本比较，不以某一次测试环境的绝对值作为跨设备性能结论。真机 GPU、整应用常驻内存以及实际 Android VPN 应用联网需要目标设备另行量测；不可把无头计数或 APK 签名检查写成真机结果。
+统一流水线构建同一份 NSH release bundle，分别编译显式 Win/Linux/Android features，验证真实核心、安装后的原生桌面窗口及成功快照、正常退出和代理恢复，验证 Android APK 版本/签名/ABI/对齐/资源，并产生各平台安装包。日常 CI 不再自动重复窗口最小化、托盘恢复、重装、卸载、截图或全量 IPC 追踪；相关模块变更时专项验证，不增设第二条流水线。性能采样只用于针对性测试。真机 GPU、整应用常驻内存以及实际 Android VPN 应用联网需要目标设备另行量测；不可把无头计数或 APK 签名检查写成真机结果。
