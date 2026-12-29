@@ -472,12 +472,18 @@ impl Tray {
         self.deferred.borrow_mut().close();
         self.disk.borrow_mut().close();
         let ui = self.native_ui.borrow_mut().shutdown();
-        self.engine.lock().unwrap().close_deferred();
+        self.engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close_deferred();
         self.deferred.borrow_mut().detach();
         let normal = self.normal.borrow_mut().join();
         let disk = self.disk.borrow_mut().join();
         let restore = self.proxy.restore();
-        self.engine.lock().unwrap().stop();
+        self.engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop();
         restore.and(ui).and(normal).and(disk)
     }
 
@@ -591,6 +597,19 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         (OPEN_HOME, _) => (*ptr).open_home(hwnd),
         (WM_TIMER, _) => {
+            if let Err(error) = (*ptr)
+                .normal
+                .borrow()
+                .check_alive()
+                .and_then(|()| (*ptr).deferred.borrow().check_alive())
+                .and_then(|()| (*ptr).disk.borrow().check_alive())
+            {
+                PostQuitMessage(0);
+                return {
+                    crate::error(&format!("{error:#}"));
+                    0
+                };
+            }
             let _ = (*ptr).update_icon(NIM_MODIFY);
             (*ptr).native_ui.borrow_mut().check_exit()
         }

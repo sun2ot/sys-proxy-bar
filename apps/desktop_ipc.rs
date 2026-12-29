@@ -118,6 +118,16 @@ impl Worker {
         self.stopped.clone()
     }
 
+    pub fn check_alive(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished()),
+            "Relay 操作线程异常退出"
+        );
+        Ok(())
+    }
+
     pub fn close(&mut self) {
         self.stopped.store(true, Ordering::Release);
         self.sender.take();

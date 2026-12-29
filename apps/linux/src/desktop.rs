@@ -352,6 +352,9 @@ pub fn run() -> Result<()> {
             );
         }
         while !stopped.load(Ordering::Relaxed) && !handle.is_stopped() {
+            normal.check_alive()?;
+            deferred.check_alive()?;
+            dialogs.check_alive()?;
             let action = receiver.recv_timeout(Duration::from_secs(2)).ok();
             if stopped.load(Ordering::Relaxed) || matches!(action, Some(Action::Exit)) {
                 break;
@@ -506,7 +509,10 @@ pub fn run() -> Result<()> {
     deferred.close();
     dialogs.close();
     let ui_shutdown = ui.shutdown();
-    shared.lock().unwrap().close_deferred();
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .close_deferred();
     deferred.detach();
     let work_shutdown = normal.join();
     let dialog_shutdown = dialogs.join();
@@ -515,7 +521,10 @@ pub fn run() -> Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("系统代理状态监控异常退出"));
     let restore = proxy.restore();
-    shared.lock().unwrap().stop();
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .stop();
     handle.shutdown().wait();
     restore?;
     ui_shutdown?;
