@@ -15,6 +15,7 @@ use std::{
         mpsc::{self, Sender},
         Arc, Mutex,
     },
+    thread,
     time::Duration,
 };
 use tray_icons::TrayStatus;
@@ -25,6 +26,8 @@ enum Action {
     Tun,
     Exit,
     Native(Request),
+    ProxyObserved,
+    ProxyError(anyhow::Error),
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -167,14 +170,14 @@ fn native(request: &Request, shared: &relay_core::Shared, proxy: &Proxy) -> Resu
     match request.name.as_str() {
         "client.command" => {
             let command = request.data["command"].as_str().context("缺少命令")?;
-            if command == "network-save" && proxy.active()? {
+            if command == "network-save" {
                 let params = &request.data["params"];
-                ensure!(
-                    params.get("pacMode").is_none()
-                        && params.get("pacScript").is_none()
-                        && params.get("bypassDomain").is_none(),
-                    "请关闭系统代理后修改 PAC 和绕过域名"
-                );
+                if ["pacMode", "pacScript", "bypassDomain"]
+                    .iter()
+                    .any(|key| params.get(key).is_some())
+                {
+                    ensure!(!proxy.active()?, "请关闭系统代理后修改 PAC 和绕过域名");
+                }
             }
             let result = shared
                 .lock()
@@ -192,7 +195,7 @@ fn native(request: &Request, shared: &relay_core::Shared, proxy: &Proxy) -> Resu
                 "desktop.toggle-tun" => toggle_tun(&mut engine)?,
                 _ => (),
             }
-            Ok(json!({"proxy": proxy.active()?, "tun": engine.tun_active()}))
+            Ok(json!({"proxy": proxy.observed_active(), "tun": engine.tun_active()}))
         }
         "profile.pick-file" => {
             let selection = Command::new("kdialog")
@@ -254,7 +257,8 @@ pub fn run() -> Result<()> {
     proxy.restore()?;
     relay_core::install_ui(&PathBuf::from("/usr/share/relay/ui"), &dir.join("ui"))?;
     let ui_startup_log = dir.join("ui-startup.log");
-    engine.on_proxy_changed(move |port| Proxy::new(&dir).retarget(port));
+    let retarget = proxy.clone();
+    engine.on_proxy_changed(move |port| retarget.retarget(port));
     if let Err(error) = engine.start() {
         show_error(&format!("{error:#}"));
     }
@@ -273,6 +277,29 @@ pub fn run() -> Result<()> {
     if let Err(error) = open_home(&mut ui, &actions) {
         show_error(&format!("{error:#}"));
     }
+    let (stop_observer, observer_stop) = mpsc::channel::<()>();
+    let observed_proxy = proxy.clone();
+    let observed_actions = actions.clone();
+    let observer = thread::spawn(move || {
+        while observer_stop.recv_timeout(Duration::from_secs(2))
+            == Err(mpsc::RecvTimeoutError::Timeout)
+        {
+            let before = observed_proxy.observed_active();
+            match observed_proxy.active() {
+                Ok(after) if after != before => {
+                    if observed_actions.send(Action::ProxyObserved).is_err() {
+                        break;
+                    }
+                }
+                Ok(_) => (),
+                Err(error) => {
+                    let _ = observed_actions.send(Action::ProxyError(error));
+                    break;
+                }
+            }
+        }
+    });
+    let mut state = State::default();
     let result = (|| -> Result<()> {
         // Start/reload cannot race the SIGUSR1 handler registration.
         if env::var_os("NOTIFY_SOCKET").is_some() {
@@ -302,14 +329,18 @@ pub fn run() -> Result<()> {
                     Action::System => true,
                     Action::Native(request) => request.name == "desktop.toggle-proxy",
                     _ => false,
-                } && !proxy.active()?;
+                } && !proxy.observed_active();
                 let enabling_tun = match &action {
                     Action::Tun => true,
                     Action::Native(request) => request.name == "desktop.toggle-tun",
                     _ => false,
                 } && !shared.lock().unwrap().tun_active();
                 if enabling_proxy || enabling_tun {
-                    handle.update(|tray| tray.state.status = TrayStatus::Connecting);
+                    state.status = TrayStatus::Connecting;
+                    handle.update(|tray| tray.state = state);
+                }
+                if let Action::ProxyError(error) = action {
+                    return Err(error);
                 }
                 let applied = (|| -> Result<()> {
                     match action {
@@ -322,7 +353,8 @@ pub fn run() -> Result<()> {
                             let _ = request.reply.send(result);
                             Ok(())
                         }
-                        Action::Exit => Ok(()),
+                        Action::Exit | Action::ProxyObserved => Ok(()),
+                        Action::ProxyError(error) => Err(error),
                     }
                 })();
                 if let Err(error) = applied {
@@ -336,23 +368,31 @@ pub fn run() -> Result<()> {
             if !engine.running() {
                 proxy.restore()?;
             }
-            let system = proxy.active()?;
+            let system = proxy.observed_active();
             let tun = engine.tun_active();
-            let state = State {
+            let next = State {
                 system,
                 tun,
                 status: TrayStatus::from_route(system, tun, engine.failed()),
             };
             drop(engine);
-            handle.update(|tray| tray.state = state);
+            if state != next {
+                state = next;
+                handle.update(|tray| tray.state = next);
+            }
         }
         Ok(())
     })();
+    drop(stop_observer);
+    let observation = observer
+        .join()
+        .map_err(|_| anyhow::anyhow!("系统代理状态监控异常退出"));
     let ui_shutdown = ui.shutdown();
     let restore = proxy.restore();
     shared.lock().unwrap().stop();
     handle.shutdown().wait();
     restore?;
     ui_shutdown?;
+    observation?;
     result
 }
