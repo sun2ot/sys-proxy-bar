@@ -1,8 +1,8 @@
 {
   "name": "Relay",
   "id": "net.relay.client",
-  "version": "0.2.13",
-  "build": 17,
+  "version": "0.2.14",
+  "build": 18,
   "entry": "native.tsx",
   "nsh": "=0.11.1",
   "capabilities": {

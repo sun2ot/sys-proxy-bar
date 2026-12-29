@@ -9,14 +9,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sun2ot/sys-proxy-bar/releases"><img alt="Release" src="https://img.shields.io/github/v/release/sun2ot/sys-proxy-bar?include_prereleases" /></a>
+  <a href="CHANGELOG.md"><img alt="Development stage" src="https://img.shields.io/badge/stage-beta-orange" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-5865F2" />
 </p>
 
 Relay 是一个由 Rust 与 [Native Shell（NSH）](https://github.com/longbridge/nsh) 构建的 [Mihomo](https://github.com/MetaCubeX/mihomo) 客户端。三个平台共用原生交互界面，以 [FlClash](https://github.com/chen08209/FlClash) 为主要设计参考，同时采用各自的系统代理、TUN 与 VPN 能力。订阅、配置和核心运行均在本机完成。
 
-**目前处于内测阶段（0.2.13，Android build 17）。** 本项目欢迎真实场景的使用反馈。
+**目前处于内测阶段。** 版本与变更参见 [更新记录](CHANGELOG.md)。本项目欢迎真实场景的使用反馈。
 
 ## 功能
 
@@ -29,7 +29,7 @@ Relay 是一个由 Rust 与 [Native Shell（NSH）](https://github.com/longbridg
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/sun2ot/sys-proxy-bar/releases) 获取对应版本。内测安装包也可能随开发版本单独提供。
+内测安装包随测试版本单独提供，或从通过验证的 [GitHub Actions](https://github.com/sun2ot/sys-proxy-bar/actions) 构建产物取得。现有 [GitHub Releases](https://github.com/sun2ot/sys-proxy-bar/releases) 保留旧版 SysProxyBar，尚不是 Relay 的正式发行入口。
 
 | 平台 | 要求 | 安装方式 |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ Relay 是一个由 Rust 与 [Native Shell（NSH）](https://github.com/longbridg
 | Linux | Kubuntu 26.04，amd64 | `sudo apt install ./Relay-<版本>-kubuntu-26.04-amd64.deb` |
 | Android | Android 10（API 29）及以上，arm64-v8a / x86_64 | 安装同架构 APK（内测通常提供 ARM64） |
 
-Windows 从开始菜单打开，Linux 从应用菜单打开。Android 更新需要相同应用 ID 与签名；内测版保持使用 `net.relay.client.beta`。不要卸载旧版本后再尝试解决签名不一致，先备份订阅和原始配置。桌面端升级或卸载前，通过托盘“退出”正常关闭程序；安装包不会主动清除用户配置。
+Windows 从开始菜单打开，Linux 从应用菜单打开。Android 更新需要相同应用 ID 与签名；内测版保持使用 `net.relay.client.beta`。CI 产物使用独立测试应用 ID `net.relay.client.ci` 和临时测试签名，可与 Beta 并行安装，不能覆盖升级 Beta，也不是长期发行签名。不要卸载旧版本后再尝试解决签名不一致，先备份订阅和原始配置。桌面端升级或卸载前，通过托盘“退出”正常关闭程序；安装包不会主动清除用户配置。
 
 ## 快速开始
 
@@ -136,7 +136,7 @@ cargo test -p relay-core --no-default-features --features linux --target x86_64-
 cargo test -p relay-core --no-default-features --features windows --target x86_64-pc-windows-msvc real_subscription_panel_and_proxy_rollback -- --ignored
 ```
 
-Windows 的 `wininet_request_and_restore` 忽略测试会短暂切换当前用户系统代理，须在独立测试环境执行后确认恢复。CI 分别检查 Windows、Linux、Android 两个 ABI 与 NSH。桌面原生安装包另有独立回归：`scripts/test-windows-launch.ps1` 和 `scripts/test-linux-launch.sh` 验证实际安装的应用、窗口与生命周期，不在日常代理会话执行。
+Windows 的 `wininet_request_and_restore` 忽略测试会短暂切换当前用户系统代理，须在独立测试环境执行后确认恢复。统一 CI 在 pull request、main 更新、手动运行时检查 NSH 与 Rust 平台 feature，生成 Windows x64 安装程序、Kubuntu amd64 DEB 及 Android ARM64 测试 APK，并验证实际包内容。桌面原生安装包通过以下回归：`scripts/test-windows-launch.ps1` 和 `scripts/test-linux-launch.sh` 验证实际安装的应用、窗口与生命周期，不在日常代理会话执行。
 
 故障反馈请开 [Issue](https://github.com/sun2ot/sys-proxy-bar/issues)，说明版本、平台、复现步骤。桌面主窗口未出现时，可附用户数据目录的 `ui-startup.log`；分享日志前不要包含订阅地址或控制器密钥。
 
