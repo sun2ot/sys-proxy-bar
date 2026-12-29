@@ -93,11 +93,14 @@ impl Engine {
             "核心下载校验失败"
         );
         let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
-        let mut entries = zip
-            .file_names()
-            .filter(|name| name.to_ascii_lowercase().ends_with(".exe"));
-        let entry = entries.next().context("发布包缺少可执行文件")?.to_owned();
-        ensure!(entries.next().is_none(), "发布包含多个可执行文件");
+        let entry = {
+            let mut entries = zip
+                .file_names()
+                .filter(|name| name.to_ascii_lowercase().ends_with(".exe"));
+            let entry = entries.next().context("发布包缺少可执行文件")?.to_owned();
+            ensure!(entries.next().is_none(), "发布包含多个可执行文件");
+            entry
+        };
         let executable = zip.by_name(&entry)?;
         ensure!(
             executable.is_file() && executable.size() <= EXECUTABLE_LIMIT,
