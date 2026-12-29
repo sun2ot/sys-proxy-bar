@@ -62,7 +62,7 @@ NSH 0.11.1，无头原生布局 1120×760，700 连接、400 日志、12×120 �
 
 耗时订阅下载、节点/策略组测速、Geo 校验暂存、通过核心的出口 IP 探测采用有界后台任务和准备/执行/提交三阶段；网络等待不持有共享 Engine 锁。配置版本、路由代次和退出取消标志检查防止旧结果覆盖新配置。直接出口探测保留必要的路由串行边界，规则集变更和 VPN/TUN 接管保持安全原子事务。Windows/Linux 私有 IPC 按请求 ID 关联响应并允许快照越过耗时任务；Android 使用有限 IO/包信息队列，VPN 生命周期与应用 UID 策略仍串行。生命周期关闭取消等待中的请求，不向销毁界面发送回调；已开始的原子提交完成或恢复。所有类型检查、短计算保持同步，不引入仅为了 `async` 语法而增加的运行时。
 
-Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据及实际 NSH 0.11.1 ELF 的 `DT_NEEDED`。`libgtk-4-1` 在目标发行版实际版本为 4.22.2，它提供 GTK4、Pango/Cairo/GLib/GIO 等真实渲染链，并不是 GPT/Chromium/Electron 或 GTK 4.1。`libkf6config-bin` 是 KDE Frameworks 6 工具。保留的直接运行依赖有明确调用方：
+Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据及实际 NSH 0.11.1 ELF 的 `DT_NEEDED`。`libgtk-4-1` 在目标发行版实际版本为 4.22.2，它提供 GTK4、Pango/Cairo/GLib/GIO 等真实渲染链，并不是 Chromium/Electron 或 GTK 4.1。`libkf6config-bin` 是 KDE Frameworks 6 工具。保留的直接运行依赖有明确调用方：
 
 | 类别 | 运行时用途 |
 | --- | --- |
@@ -71,7 +71,7 @@ Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据�
 | pkexec、Polkit 认证代理、libcap2-bin、Python、CA 证书 | TUN 授权和受控提权工具，不强推重复 KDE 认证代理 |
 | systemd | 用户服务、状态恢复与开机自启动 |
 
-移除直接 `xdg-utils`（NSH URL 使用 GTK/GIO，不使用未配置的传入 URL 关联）及 Ubuntu Essential 的冗余 `util-linux` 声明（仍有系统自带 runuser）。Xvfb/Openbox/ImageMagick/strace/Plasma workspace 属于一次性原生 CI 测试环境，不属于发行包 Depends。普通包不再包含 zashboard 网页资源、同步旧依赖和备用网页渲染；Linux launcher 有效普通依赖树从 146 项降至 122 项（含 Rust 构建依赖计数，非 apt 软件包数量）。
+移除直接 `xdg-utils`（NSH URL 使用 GTK/GIO，不使用未配置的传入 URL 关联）及 Ubuntu Essential 的冗余 `util-linux` 声明（仍有系统自带 runuser）。Xvfb/Openbox/ImageMagick/strace/Plasma workspace 属于一次性原生 CI 测试环境，不属于发行包 Depends。普通包不再包含 zashboard 网页资源、同步旧依赖和备用网页渲染；Linux launcher 有效普通/构建依赖树从 146 项降至 122 项（含 Rust 构建依赖计数，非 apt 软件包数量）。
 
 | 组件 | 此版决策 |
 | --- | --- |
@@ -82,7 +82,7 @@ Linux 包和依赖审计使用 Ubuntu 26.04 官方 resolute 软件包元数据�
 | serde_yaml → yaml_serde 0.10.7 / libyaml-rs 0.3.0 | 维护中的 YAML Organization fork；修复锚点合并绕过运行配置边界，保留原始 YAML；不宣称解决所有 YAML alias DoS |
 | fs2 0.4.3 (2018) | 使用当前 Rust 标准库文件锁，不再依赖旧 crate |
 | serde_json、serde、uuid、libc、tiny_http、Tokio、Rustls | 升级到核对的兼容补丁版本；旧网页专用 S3/ZIP 隔离至显式兼容特性 |
-| JDK17、NDK r27d、Build Tools 35.0.1 | 使用现有 LTS/SDK 系列最新可验证补丁；保留 Android 系统/API 行为边界 |
+| JDK17、NDK r27d、Build Tools 35.0.1 | 使用项目现有 JDK/NDK/SDK 系列最新可验证补丁（NDK r30 是最新 LTS，暂不改换主版本）；保留 Android 系统/API 行为边界 |
 
 `ureq 2.12.1` 等涉及 API/平台兼容的跨大版本升级不与本轮异步重构混在一起。成熟但仍承担实际功能的库不因版本号小而删除。版本核对以 [crates.io](https://crates.io/)、[NSH releases](https://github.com/longbridge/nsh/releases)、[Mihomo releases](https://github.com/MetaCubeX/mihomo/releases)、[Go downloads](https://go.dev/dl/)、[RustSec](https://rustsec.org/advisories/) 和目标 Ubuntu 软件包索引为准，不能将一次审计说成永久无漏洞。
 

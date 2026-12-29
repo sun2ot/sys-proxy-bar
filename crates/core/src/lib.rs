@@ -885,7 +885,7 @@ impl Engine {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "legacy-web"))]
     fn download(&mut self, url: &str) -> Result<ureq::Request> {
         let mut builder = ureq::AgentBuilder::new().try_proxy_from_env(true);
         if self.configured() && self.running() {
