@@ -338,24 +338,63 @@ fn loopback_address(ip: IpAddr) -> IpAddr {
     }
 }
 
-// An HTTP provider writes its response to `path`. Never let a downloaded
-// subscription replace Relay's settings, binaries, runtime or dashboard.
+// Mihomo's provider decoder looks up struct fields case-insensitively. The
+// canonical key wins when present; multiple differently cased aliases without
+// it would make the Go map iteration select a nondeterministic value.
+fn provider_field<'a>(provider: &'a Mapping, name: &str) -> Result<Option<&'a Value>> {
+    if let Some(value) = provider.get(name) {
+        return Ok(Some(value));
+    }
+    let mut matches = provider.iter().filter(|(key, _)| {
+        key.as_str()
+            .is_some_and(|key| key.eq_ignore_ascii_case(name))
+    });
+    let value = matches.next().map(|(_, value)| value);
+    ensure!(matches.next().is_none(), "提供者字段大小写冲突：{name}");
+    Ok(value)
+}
+
+fn windows_device_name(part: &str) -> bool {
+    let base = part
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end_matches(' ')
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || ["com", "lpt"].iter().any(|prefix| {
+        base.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
+// HTTP providers write their responses to path. File rule providers can
+// write there too when falling back to the upstream rules bundle. CMFA also
+// disables Mihomo's own safe-path check, so enforce this on every platform.
 fn validate_provider_cache_paths(doc: &Mapping) -> Result<()> {
     for key in ["proxy-providers", "rule-providers"] {
         let Some(providers) = doc.get(key).and_then(Value::as_mapping) else {
             continue;
         };
         for provider in providers.values() {
-            if provider.get("type").and_then(Value::as_str) != Some("http") {
+            let provider = provider.as_mapping().context("提供者应为映射")?;
+            let kind = provider_field(provider, "type")?.and_then(Value::as_str);
+            if !matches!(kind, Some("http" | "file")) {
                 continue;
             }
-            let Some(path) = provider
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|path| !path.is_empty())
-            else {
+            let path = provider_field(provider, "path")?
+                .map(|value| value.as_str().context("提供者路径应为字符串"))
+                .transpose()?
+                .unwrap_or_default();
+            if path.is_empty() && kind == Some("http") {
                 continue; // mihomo uses its URL-derived cache path by default
-            };
+            }
             let parts = path
                 .split(['/', '\\'])
                 .filter(|part| !part.is_empty() && *part != ".")
@@ -364,9 +403,13 @@ fn validate_provider_cache_paths(doc: &Mapping) -> Result<()> {
                 !path.starts_with(['/', '\\'])
                     && !parts.is_empty()
                     && parts.iter().all(|part| {
-                        *part != ".." && !part.contains(':') && !part.ends_with(['.', ' '])
+                        *part != ".."
+                            && !part.contains(':')
+                            && !part.ends_with(['.', ' '])
+                            && !part.chars().any(char::is_control)
+                            && !windows_device_name(part)
                     }),
-                "HTTP 提供者缓存必须使用安全的相对路径"
+                "提供者文件必须使用安全的相对路径"
             );
             let root = parts[0].to_ascii_lowercase();
             let short_name_alias = root
@@ -383,6 +426,7 @@ fn validate_provider_cache_paths(doc: &Mapping) -> Result<()> {
                         root.as_str(),
                         "ui" | "client.lock"
                             | "core.current"
+                            | ".cache"
                             | "cache.db"
                             | "cache.db-shm"
                             | "cache.db-wal"
@@ -407,10 +451,14 @@ fn validate_provider_cache_paths(doc: &Mapping) -> Result<()> {
                             | "geoip.dat"
                             | "geosite.dat"
                             | "country.mmdb"
+                            | "geoip.db"
+                            | "geoip.metadb"
+                            | "asn.mmdb"
                             | "geolite2-asn.mmdb"
+                            | "bundlemrs.7z"
                             | "bundle.mrs"
                     ),
-                "HTTP 提供者缓存不能覆盖 Relay 自有文件：{path}"
+                "提供者不能访问 Relay 自有文件：{path}"
             );
         }
     }
@@ -635,6 +683,46 @@ dns: { enable: true, listen: '0.0.0.0:1053', nameserver: [1.1.1.1] }
                 )
                 .unwrap();
                 assert_eq!(rendered[key]["feed"]["path"], path);
+            }
+        }
+    }
+
+    #[test]
+    fn provider_path_checks_match_mihomo_case_insensitive_decoder_and_guard_file_reads() {
+        for key in ["proxy-providers", "rule-providers"] {
+            for fields in [
+                "{TYPE: http, PATH: profiles.json}",
+                "{type: http, PaTh: runtime.yaml}",
+                "{Type: http, path: core.current}",
+                "{type: http, PATH: first.yml, Path: profiles.json}",
+                "{TYPE: http, Type: file, path: profiles.json}",
+                "{type: file, path: /dev/zero}",
+                "{type: file, path: ../other}",
+                "{type: file, path: runtime.yaml, path-in-bundle: fixture.mrs}",
+                "{type: http, path: BundleMRS.7z}",
+                "{type: http, path: ASN.mmdb}",
+                "{type: http, path: geoip.metadb}",
+                "{type: http, path: NUL}",
+                "{type: file, path: providers/COM1.txt}",
+                "{type: file, path: providers/LPT².txt}",
+            ] {
+                let yaml = format!("rules: ['MATCH,DIRECT']\n{key}:\n  feed: {fields}");
+                assert!(
+                    render(&yaml, 19090, 17890, "fixture", false, None, None).is_err(),
+                    "{yaml}"
+                );
+            }
+            for fields in [
+                "{TYPE: http, PATH: ./rules/a.yml}",
+                "{type: http, path: safe.yml, PATH: profiles.json}",
+                "{type: file, path: providers/local.yaml}",
+                "{type: inline, path: ignored}",
+            ] {
+                let yaml = format!("rules: ['MATCH,DIRECT']\n{key}:\n  feed: {fields}");
+                assert!(
+                    render(&yaml, 19090, 17890, "fixture", false, None, None).is_ok(),
+                    "{yaml}"
+                );
             }
         }
     }

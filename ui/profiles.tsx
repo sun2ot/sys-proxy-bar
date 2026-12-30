@@ -1,6 +1,5 @@
 import { FloatingDialog } from "./floating-dialog";
 import { pagePadding } from "./chrome";
-import { popupMotion } from "./popup-motion";
 import { LiquidContextMenu as ContextMenu, LiquidMenu as Menu } from "./popup-content";
 import { Clipboard, host, List, platform, Scroll, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input, MenuItem, Switch } from "nsh/base";
@@ -27,7 +26,7 @@ const button = "min-h-11 px-4 rounded-full items-center justify-center active:sc
 const surface = "bg-card";
 const field = "min-h-12 rounded-xl px-3 py-3 bg-muted " + ink;
 const menuStyle = "rounded-[24px] corner-squircle min-w-[175px] p-2 " + surface;
-const menuMotion = (origin = "top right") => ({popupClass:menuStyle,offset:8,margin:16,...popupMotion(origin)});
+const menuMotion = {popupClass:menuStyle,offset:8,margin:16};
 const menuRow = "min-h-11 px-3 flex-row items-center gap-3 rounded-[16px] active:bg-muted transition-colors duration-150 motion-reduce:transition-none";
 const sheetStyle = "p-4 gap-4";
 const sheet = signal<"link" | "edit" | "sort" | "custom" | null>(null);
@@ -114,7 +113,7 @@ async function remove(props: ProfileProps, profile: Profile) {
 }
 
 function AddMenu(props: ProfileProps & {empty?: boolean}) {
-  return <Menu presentation="popover" align="end" {...menuMotion()}
+  return <Menu presentation="popover" align="end" {...menuMotion}
     trigger={props.empty ? <Button accessibilityLabel="添加配置" class={button + " " + fill} disabled={props.busy()}><Text class={fillInk}>＋ 添加配置</Text></Button> : heading("添加配置", "+", () => {}, props.busy())}>
     {item("文件", "↥", () => void importFile(props))}
     {item("链接", "↗", () => open("link"))}
@@ -139,7 +138,7 @@ function ProfileCard(props: ProfileProps & {profile: () => Profile}) {
   </View>;
   const activate = () => { if (!profile().active || profile().draft) void props.mutate("profile-activate", {id:profile().id}, "已选择配置"); };
   return <View testID={"profile-card-"+profile().id} class={"flex-row items-stretch rounded-[20px] corner-squircle min-h-[96px] pl-4 pr-2 w-full min-w-0 flex-none overflow-hidden " + (profile().active ? "bg-accent" : surface)}>
-    <ContextMenu class="flex-1 min-w-0" disabled={props.busy()} {...menuMotion("top left")} presentation="popover"
+    <ContextMenu class="flex-1 min-w-0" disabled={props.busy()} {...menuMotion} presentation="popover"
       trigger={<Button class="items-start justify-center gap-1 min-h-[96px] w-full min-w-0 py-2 pr-2" accessibilityLabel={profile().name} selected={!!profile().active} disabled={props.busy()} onPress={activate}>
         <Text class={"w-full text-base font-semibold " + ink} style={{numberOfLines:1}}>{profile().name}</Text>
         <Text class={"w-full text-xs " + muted} style={{numberOfLines:1}}>{subtitle(profile())}{profile().draft ? " · 待应用" : ""}</Text>
@@ -151,7 +150,7 @@ function ProfileCard(props: ProfileProps & {profile: () => Profile}) {
       {actions()}
     </ContextMenu>
     <View class="w-14 shrink-0 self-stretch py-1 items-center justify-between">
-      <Menu align="end" {...menuMotion()} presentation="popover" trigger={heading(profile().name + " 更多", "⋯", () => {}, props.busy())}>{actions()}</Menu>
+      <Menu align="end" {...menuMotion} presentation="popover" trigger={heading(profile().name + " 更多", "⋯", () => {}, props.busy())}>{actions()}</Menu>
       <Switch testID={"profile-enable-"+profile().id} accessibilityLabel={"启用配置 "+profile().name}
         accessibilityHint={profile().active?"当前配置已启用；选择其他配置即可切换":undefined}
         class="w-14 h-11 items-center justify-center" checked={!!profile().active} disabled={props.busy()||!!profile().active}

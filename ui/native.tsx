@@ -549,7 +549,7 @@ function Header(props: { value: Page }) {
 function StatusCard() {
   const active=()=>isAndroid?vpn().connected:Boolean(status().running);
   const country=()=>{const code=exitInfo()?.countryCode?.toLowerCase();return code&&flags[code]?code:"";};
-  return <View class={card+" relative overflow-hidden"} style={{boxShadow:"0 2px 6px #0000000a, 0 12px 32px -6px #00000017"}}>
+  return <View testID="dashboard-status-card" class={card+" min-w-0 relative overflow-hidden"+(wide()?" flex-1":"")}>
     <View class={line}>
       <View class="flex-1 min-w-0 gap-4">
         <View class={row}><Glyph name="shield"/><Text class={"text-sm font-semibold "+ink}>状态</Text>
@@ -559,7 +559,7 @@ function StatusCard() {
           </View>
         </View>
         <View class="flex-row items-center gap-2 min-w-0">
-          <ExitGlobe country={country} countryLabel={()=>exitInfo()?.country??""} checking={()=>exitPhase()==="checking"} refresh={()=>void checkExit(true)}/>
+          <ExitGlobe visible={()=>page()==="dashboard"} country={country} countryLabel={()=>exitInfo()?.country??""} checking={()=>exitPhase()==="checking"} refresh={()=>void checkExit(true)}/>
           <View class="flex-1 min-w-0 gap-1">
             <Text testID="exit-ip" class={"text-[21px] font-semibold "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:exitInfo()?.ip.includes(":")?2:1,fontVariant:["tabular-nums"]}}>{exitInfo()?.ip??(exitPhase()==="failed"?"检测失败":"正在检测")}</Text>
             <View class="flex-row"><View class={inset+" px-2 py-1"}><Text class={"text-xs "+muted}>{exitPhase()==="checking"?"检测中":exitPhase()==="failed"?(exitInfo()?"上次结果":"点击重试"):exitInfo()?.route==="mihomo"?"代理出口":"本机公网"}</Text></View></View>
@@ -570,7 +570,7 @@ function StatusCard() {
           <View class="gap-1 flex-1 min-w-0"><Text class={"text-xs "+muted}>组织</Text><Text class={"text-sm font-semibold "+ink} style={{numberOfLines:2}}>{exitInfo()?.organization??"—"}</Text></View>
         </View>
       </View>
-      <BloomPower active={active} label={()=>isAndroid?(active()?"断开 VPN":"连接 VPN"):(active()?"停止核心":"启动核心")} disabled={()=>busy()||(isAndroid&&(vpn().state==="connecting"||vpn().state==="disconnecting"))} toggle={()=>{void(isAndroid?toggleVpn():mutate(status().running?"stop":"start"));}}/>
+      <BloomPower visible={()=>page()==="dashboard"} active={active} label={()=>isAndroid?(active()?"断开 VPN":"连接 VPN"):(active()?"停止核心":"启动核心")} disabled={()=>busy()||(isAndroid&&(vpn().state==="connecting"||vpn().state==="disconnecting"))} toggle={()=>{void(isAndroid?toggleVpn():mutate(status().running?"stop":"start"));}}/>
     </View>
     {status().startError?<Text class="text-sm text-[#bb3939] dark:text-[#ffaaaa]">{status().startError}</Text>:null}
   </View>;
@@ -595,7 +595,7 @@ function TrafficCell(props: { direction: "up" | "down"; total: "uploadTotal" | "
   return <View class={"flex-1 min-w-0 p-3 gap-2 " + inset}><View class={row}><Glyph name={props.direction} tone={accent} /><Text class={"text-sm font-semibold " + muted}>{props.label}</Text></View><Text class={"text-xl font-bold " + ink} style={{ numberOfLines: 1 }}>{formatBytes(dashboardStats().traffic?.[props.direction], true)}</Text><Text class={"text-xs " + muted}>累计 {formatBytes(dashboardStats().traffic?.[props.total])}</Text><TrafficPlot direction={props.direction} /></View>;
 }
 function SpeedCard() {
-  return <View class={card}><Label text="网络速度" glyph="up" /><View class="flex-row gap-2"><TrafficCell direction="up" total="uploadTotal" label="上传" /><TrafficCell direction="down" total="downloadTotal" label="下载" /></View></View>;
+  return <View testID="dashboard-speed-card" class={card+" min-w-0"+(wide()?" flex-1":"")}><Label text="网络速度" glyph="up" /><View class="flex-row gap-2"><TrafficCell direction="up" total="uploadTotal" label="上传" /><TrafficCell direction="down" total="downloadTotal" label="下载" /></View></View>;
 }
 function ModeCard() {
   return <View class={card}><Label text="出站模式" glyph="rules" /><View class="flex-row gap-1">{([{ mode: "rule", label: "规则", glyph: "rules" }, { mode: "global", label: "全局", glyph: "globe" }, { mode: "direct", label: "直连", glyph: "◎" }]).map(option =>
@@ -645,7 +645,7 @@ function DashboardGroupsCard() {
 }
 function Dashboard() {
   return <Scroll testID="dashboard-scroll" scrollbar={platform.desktop} class="flex-1 min-h-0 min-w-0" contentClass="p-3 gap-3" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:12}}>
-    {wide()?<View class="flex-row gap-3 flex-none"><View class="flex-1 min-w-0"><StatusCard/></View><View class="flex-1 min-w-0"><SpeedCard/></View></View>:<>
+    {wide()?<View class="flex-row items-stretch gap-3 flex-none"><View class="flex-1 min-w-0"><StatusCard/></View><View class="flex-1 min-w-0"><SpeedCard/></View></View>:<>
       <View class="flex-none w-full min-w-0"><StatusCard/></View><View class="flex-none w-full min-w-0"><SpeedCard/></View>
     </>}
     <View class="flex-none w-full min-w-0"><ModeCard/></View>
@@ -710,6 +710,7 @@ function NavItem(props:{item:typeof nav[number];selected:()=>boolean;desktop:boo
     if(next===last)return;last=next;
     if(next&&!reduceMotion())void scale.keyframes([1,1.1,1],{duration:350,easing:"easeInOut"});
   });
+  cleanup(()=>{void scale.stop();});
   return <Button accessibilityLabel={props.item.label} selected={props.selected()} class={props.desktop?
     "h-12 px-3 rounded-xl flex-row gap-3 items-center "+(props.selected()?"bg-accent":""):
     "flex-1 min-w-0 h-[52px] rounded-full items-center justify-center gap-1"} onPress={()=>go(props.item.page)}>
@@ -732,6 +733,7 @@ function Nav() {
     if(reduceMotion())visibility.set(+next);
     else void visibility.timing(+next,{duration:300,easing:next?[0,.0,.2,1]:[.4,0,1,1]});
   });
+  cleanup(()=>{void position.stop();void visibility.stop();});
   const items=nav;
   const lensWidth=()=>Math.max(0,(width()-10)/4);
   const availableWidth=()=>Math.max(0,windowSize().width-safeArea().left-safeArea().right);

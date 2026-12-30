@@ -1,6 +1,6 @@
 import { pagePadding } from "./chrome";
 import { FloatingDialog } from "./floating-dialog";
-import { platform, colorScheme, createAnimatedValue, effect, fontScale, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { platform, colorScheme, cleanup, createAnimatedValue, effect, fontScale, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import { Button, ColorArea, ColorField, ColorPicker, ColorSlider, Slider, Switch } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import { addColor, palette, preferences, previewPalette, primaryColors, removeColor, resetColors, setPreference, type ColorStyle, type Glass, type ThemeMode } from "./theme";
@@ -33,7 +33,7 @@ function MiniScreen(props:{colors:Palette;floating?:boolean;glass?:Glass;selecte
   return <View class="w-full rounded-xl corner-squircle p-2 overflow-hidden" style={{height:h(),backgroundColor:p().page}}>
     <View class="flex-1 min-h-0 relative overflow-hidden" style={{marginBottom:props.floating===false?24:14}}>
       {props.previous!=null&&props.motion?<View class="absolute inset-0" style={{opacity:props.animation==="fade"?props.motion.mul(-1).add(1):1,transform:[{translateX:props.animation==="slide"?props.motion.mul(props.previous>selected()?65:-65):0}]}}>{preview(props.previous)}</View>:null}
-      <View class="absolute inset-0" style={{opacity:props.motion&&props.animation==="fade"?props.motion:1,transform:[{translateX:props.motion&&props.animation==="slide"?props.motion.mul(props.previous!>selected()?65:-65).add(props.previous!>selected()?-65:65):0}]}}>{preview(selected())}</View>
+      <View class="absolute inset-0" style={{opacity:props.motion&&props.animation==="fade"?props.motion:1,transform:[{translateX:props.previous!=null&&props.motion&&props.animation==="slide"?props.motion.mul(props.previous>selected()?65:-65).add(props.previous>selected()?-65:65):0}]}}>{preview(selected())}</View>
     </View>
     <View class={"absolute bottom-1 flex-row items-center "+(props.floating===false?"left-0 right-0 h-5":"left-2 right-2 h-5 rounded-full")} style={{backgroundColor:props.glass&&props.glass!=="none"&&props.floating!==false?p().surface+"d9":p().surface,borderWidth:1,borderColor:p().outline}}>
       {[0,1,2,3].map(i=><Button class="flex-1 h-5 items-center justify-center" onPress={()=>props.onSelect?.(i)} accessibilityLabel={"预览标签 "+(i+1)}><View class="w-2 h-2 rounded-full" style={{backgroundColor:selected()===i?p().primary:p().muted}}/></Button>)}
@@ -43,10 +43,15 @@ function MiniScreen(props:{colors:Palette;floating?:boolean;glass?:Glass;selecte
 function ThemePreview(props:{animation:()=>"fade"|"slide"}) {
   const current=signal(0),previous=signal<number|undefined>(undefined);
   const animation=createAnimatedValue(1);
+  let turn=0;
+  cleanup(()=>{turn++;void animation.stop();});
   function choose(value:number) {
     if(value===current())return;
-    previous.set(current());current.set(value);animation.set(reduceMotion()?1:0);
-    if(!reduceMotion())void animation.timing(1,{duration:220,easing:"easeInOut"});
+    const ticket=++turn;
+    previous.set(reduceMotion()?undefined:current());current.set(value);animation.set(reduceMotion()?1:0);
+    if(!reduceMotion())void animation.timing(1,{duration:220,easing:"easeInOut"}).then(result=>{
+      if(ticket===turn&&result.finished)previous.set(undefined);
+    });
   }
   return <View class={card+" flex-row p-4 gap-4 items-center"}><View class="w-[106px]"><MiniScreen colors={palette()} floating={preferences().floating} glass={preferences().glass} selected={current()} previous={previous()} motion={animation} animation={props.animation()} onSelect={choose} large/></View><View class="flex-1 min-w-0 gap-2">
     <Text class="text-[32px] font-semibold text-foreground">Aa</Text><Text class="text-sm text-muted-foreground" style={{numberOfLines:1}}>{preferences().font==="system"?"系统字体":preferences().font}</Text>

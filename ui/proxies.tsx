@@ -1,7 +1,6 @@
 import { pagePadding } from "./chrome";
 import { Canvas, cleanup, computed, createMotion, effect, List, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, untracked, View } from "nsh";
 import { palette } from "./theme";
-import { popupMotion } from "./popup-motion";
 import { LiquidMenu as Menu } from "./popup-content";
 import { Button, Input, MenuItem, MenuSeparator } from "nsh/base";
 import type { ListRef, ScrollRef } from "nsh/types";
@@ -160,7 +159,7 @@ export function ProxyPage(props: ProxyPageProps) {
   const optionLevel=signal<"style"|"sort"|"layout"|"size"|"iconStyle"|null>(null);
   function showOptions(level:ReturnType<typeof optionLevel>){
     optionLevel.set(level);
-    if(!reduceMotion())void optionMotion.play({keyframes:{scale:[.9,1],opacity:[.6,1]},duration:200,easing:"easeOut"});
+    if(!reduceMotion())void optionMotion.play({keyframes:platform.desktop?{opacity:[.6,1]}:{scale:[.9,1],opacity:[.6,1]},duration:200,easing:"easeOut"});
   }
   cleanup(()=>void optionMotion.stop());
   let list: ListRef | undefined;
@@ -257,7 +256,7 @@ export function ProxyPage(props: ProxyPageProps) {
       list?.scrollToOffset({offset: 0, animated: false});
       const bounds = next && tabBounds.get(next);
       if (bounds) tabs?.scrollTo({x: Math.max(0, bounds.x + bounds.width / 2 - stripWidth() / 2), animated: !reduceMotion()});
-      if (!reduceMotion()) void motion.play({keyframes: {opacity: [.65, 1], translateX: [14 * direction, 0]}, duration: 180, easing: "easeOut"});
+      if (!reduceMotion()) void motion.play({keyframes: platform.os==="linux"?{opacity:[.65,1]}:{opacity:[.65,1],translateX:[14*direction,0]}, duration:180, easing:"easeOut"});
     });
   });
   cleanup(() => void motion.stop());
@@ -353,7 +352,7 @@ export function ProxyPage(props: ProxyPageProps) {
           if(!open)optionLevel.set(null);
         }}
         presentation="popover" align="end" placement="bottom" offset={8} margin={12}
-        popupClass="rounded-[20px] corner-squircle w-[208px] max-h-[340px] p-1.5 bg-card" {...popupMotion("top right")}
+        popupClass="rounded-[20px] corner-squircle w-[208px] max-h-[340px] p-1.5 bg-card"
         trigger={<Button accessibilityLabel="代理显示选项" class={"w-11 h-11 shrink-0 rounded-full items-center justify-center active:opacity-70 "+tonal}><ProxyGlyph name="more" size={24}/></Button>}>
         <View style={optionMotion.style}>
           {optionLevel()==="style"?<Options label="风格" options={styles} value={appearance().style} onSelect={value=>updateAppearance("style",value)} onBack={()=>showOptions(null)}/>:
@@ -396,7 +395,6 @@ export function ProxyPage(props: ProxyPageProps) {
       <Menu open={overview()} onOpenChange={({open}) => {groupSearch.set("");overview.set(open);}}
         class="w-12 h-12 shrink-0" presentation="popover" placement="bottom" align="end" offset={10} margin={12}
         popupClass={"w-[276px] max-h-[388px] rounded-[20px] p-2 gap-1 "+panel}
-        {...popupMotion("top right")}
         trigger={<Button accessibilityLabel="所有代理组" testID="proxy-group-picker" class={"w-12 h-12 shrink-0 rounded-full items-center justify-center active:opacity-70 " + tonal}
           onPress={() => {groupSearch.set("");overview.set(true);}}>
           <ProxyGlyph name="down" size={22}/>

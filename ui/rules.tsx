@@ -3,7 +3,6 @@ import { FloatingDialog } from "./floating-dialog";
 import { AlertDialog, Button, Input, MenuItem, Switch } from "nsh/base";
 import type { ToolProps } from "./tools";
 import { pagePadding } from "./chrome";
-import { popupMotion } from "./popup-motion";
 import { LiquidMenu as Menu } from "./popup-content";
 
 type Overlay = {prepend:string[];append:string[];delete:string[];replace:Record<string,string>};
@@ -33,7 +32,7 @@ const emptyOverlay=():Overlay=>({prepend:[],append:[],delete:[],replace:{}});
 const card="rounded-[20px] bg-card overflow-hidden";
 const field="h-11 rounded-xl bg-muted px-3 text-sm text-foreground";
 const action="h-11 px-3 items-center justify-center rounded-full shrink-0 bg-muted active:scale-[0.97] transition-transform duration-150 motion-reduce:transition-none";
-const menuMotion=(origin="top right")=>({align:"end" as const,placement:"bottom" as const,presentation:"popover" as const,offset:8,margin:16,popupClass:"rounded-[24px] corner-squircle bg-card p-2 min-w-[150px] max-h-[340px]",...popupMotion(origin)});
+const menuMotion={align:"end" as const,placement:"bottom" as const,presentation:"popover" as const,offset:8,margin:16,popupClass:"rounded-[24px] corner-squircle bg-card p-2 min-w-[150px] max-h-[340px]"};
 function splitRule(raw:string) {
   const [kind,...fields]=raw.split(",").map(value=>value.trim());
   const type=kind.toUpperCase();
@@ -146,7 +145,7 @@ function Item(props:{label:string;action:()=>void;disabled?:boolean;selected?:bo
   return <MenuItem accessibilityLabel={props.label} disabled={props.disabled} class="min-h-11 px-3 rounded-xl flex-row items-center gap-3 active:bg-muted" onSelect={props.action}><Text class="flex-1 min-w-0 text-sm text-foreground">{props.label}</Text>{props.selected?<Text class="text-primary">✓</Text>:null}</MenuItem>;
 }
 function Choice(props:{label:string;value:string;values:string[];change:(value:string)=>void;disabled?:boolean}) {
-  return <View class="gap-1"><Text class="text-xs text-muted-foreground">{props.label}</Text><Menu {...menuMotion("top left")} align="start" trigger={<Button accessibilityLabel={props.label} disabled={props.disabled} class="min-h-12 rounded-xl bg-muted px-3 flex-row items-center justify-between gap-2"><Text class="flex-1 min-w-0 text-sm text-foreground" style={{numberOfLines:1}}>{props.value||"请选择"}</Text><Text class="text-muted-foreground">⌄</Text></Button>}>{props.values.map(value=><Item label={value} selected={props.value===value} action={()=>props.change(value)}/>)}</Menu></View>;
+  return <View class="gap-1"><Text class="text-xs text-muted-foreground">{props.label}</Text><Menu {...menuMotion} align="start" trigger={<Button accessibilityLabel={props.label} disabled={props.disabled} class="min-h-12 rounded-xl bg-muted px-3 flex-row items-center justify-between gap-2"><Text class="flex-1 min-w-0 text-sm text-foreground" style={{numberOfLines:1}}>{props.value||"请选择"}</Text><Text class="text-muted-foreground">⌄</Text></Button>}>{props.values.map(value=><Item label={value} selected={props.value===value} action={()=>props.change(value)}/>)}</Menu></View>;
 }
 function EditorSheet(props:ToolProps) {
   const close=()=>{editor.set(null);invalid.set("");};
@@ -188,7 +187,7 @@ function RuleCard(props:ToolProps&{row:RuleRow}) {
   const origin=()=>deleted()?"已移除":local()?props.row.source==="prepend"?"前置":"后置":props.row.raw!==props.row.original?"已覆写":"";
   return <View class={card+" flex-row gap-1 items-center px-3 py-2 min-h-[68px]"}><Button class="flex-1 min-w-0 gap-1 items-start justify-center min-h-12" accessibilityLabel={"编辑规则 "+props.row.raw} disabled={props.busy()||deleted()} onPress={()=>openEditor(props.row)}>
     <Text class={"font-semibold text-sm "+(deleted()?"text-muted-foreground line-through":"text-foreground")} style={{numberOfLines:2}}>{parsed().condition||parsed().type}</Text><View class="flex-row flex-wrap gap-1 items-center"><Text class="text-xs text-muted-foreground" style={{numberOfLines:1}}>{parsed().type}</Text><Text class={"text-xs px-2 py-0.5 rounded-full "+(parsed().policy.startsWith("REJECT")?"text-destructive bg-muted":"text-primary bg-accent")} style={{numberOfLines:1}}>{parsed().policy}</Text>{origin()?<Text class="text-xs text-muted-foreground">{origin()}</Text>:null}</View>
-  </Button><Menu {...menuMotion()} trigger={<Button accessibilityLabel={"规则操作 "+props.row.raw} disabled={props.busy()} class="w-11 h-11 shrink-0 items-center justify-center rounded-full active:bg-muted"><Text class="text-xl text-foreground">⋯</Text></Button>}>
+  </Button><Menu {...menuMotion} trigger={<Button accessibilityLabel={"规则操作 "+props.row.raw} disabled={props.busy()} class="w-11 h-11 shrink-0 items-center justify-center rounded-full active:bg-muted"><Text class="text-xl text-foreground">⋯</Text></Button>}>
     {deleted()?<Item label="恢复规则" action={()=>void remove(props,props.row)}/>:<View class="gap-1"><Item label="编辑" action={()=>openEditor(props.row)}/>{local()?<><Item label="上移" disabled={parsed().type==="MATCH"||props.row.index===0} action={()=>void move(props,props.row,"up")}/><Item label="下移" disabled={props.row.index>=state()!.overlay[props.row.source as "prepend"|"append"].length-1} action={()=>void move(props,props.row,"down")}/></>:null}<Item label="移至前置" disabled={parsed().type==="MATCH"||props.row.source==="prepend"&&props.row.index===0} action={()=>void move(props,props.row,"prepend")}/><Item label="移至后置" disabled={parsed().type==="MATCH"||props.row.source==="append"} action={()=>void move(props,props.row,"append")}/><Item label="删除" action={()=>void remove(props,props.row)}/></View>}
   </Menu></View>;
 }
@@ -198,7 +197,7 @@ export function RulesPage(props:ToolProps) {
   return <View class="flex-1 min-h-0 px-3 gap-2">
     <View class="flex-row items-center gap-1"><Input testID="page-search" accessibilityLabel="搜索规则" class={"flex-1 min-w-0 "+field} placeholder="搜索规则" value={search()} onChange={({value})=>search.set(value)}/>
       <ToolButton label="添加规则" text="＋" disabled={props.busy()||!state()?.configured} primary action={()=>openEditor()}/><ToolButton label="规则集" disabled={props.busy()||!state()?.configured} action={()=>{providerResults.set([]);providerSheet.set(true);}}/>
-      <Menu {...menuMotion()} trigger={<Button accessibilityLabel="规则页操作" class="w-10 h-11 rounded-full items-center justify-center"><Text class="text-xl text-foreground">⋯</Text></Button>}><Item label="刷新" disabled={props.busy()} action={()=>void read(props)}/><Item label="恢复原始规则" disabled={props.busy()||!state()?.configured} action={()=>void reset()}/></Menu>
+      <Menu {...menuMotion} trigger={<Button accessibilityLabel="规则页操作" class="w-10 h-11 rounded-full items-center justify-center"><Text class="text-xl text-foreground">⋯</Text></Button>}><Item label="刷新" disabled={props.busy()} action={()=>void read(props)}/><Item label="恢复原始规则" disabled={props.busy()||!state()?.configured} action={()=>void reset()}/></Menu>
     </View>
     <List scrollbar={platform.desktop} testID="rules-list" each={list()} keyExtractor={(item,index)=>item.source+"-"+item.index+"-"+index+"-"+item.raw} estimatedItemSize={74} class="flex-1 min-h-0" contentClass="gap-2" contentStyle={{...pagePadding(0,12),gap:8}} empty={()=><View class="items-center gap-3 py-6"><Text class="text-muted-foreground">{state()?.configured?"暂无匹配规则":state()?"请先选择配置":props.busy()?"正在读取规则":"规则加载失败"}</Text>{!state()&&!props.busy()?<ToolButton label="重新读取规则" action={()=>void read(props)}/>:null}</View>}>{row=><RuleCard {...props} row={row()}/>}</List>
     <EditorSheet {...props}/><ProviderSheet {...props}/>
