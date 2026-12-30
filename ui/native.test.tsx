@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 type Request = { command: string; params: Record<string, unknown> };
-function fixture(remote=false) {
+function fixture(remote=false, manyGroups=false) {
   let running = true, connected = false, mode = "rule", selected = "DIRECT";
   let connections = [{ id: "conn", metadata: { host: "fixture.invalid" }, rule: "MATCH", upload: 100, download: 200 }];
   const commands: Request[] = [];
@@ -9,7 +9,7 @@ function fixture(remote=false) {
   const profiles = [{ id: "p1", name: "测试配置", active: true, remote, ...(remote?{updatedAt:1798000000,usage:{upload:1400,download:3120,total:1048576}}:{}) }];
   const snapshot = () => ({ status: { running, port: 7890, profiles, ports: {} }, runtime: {
     mode, version: "fixture", uptimeSeconds: 12, memory: 41943040,
-    proxies: mode === "direct" ? [] : [{ name: mode === "global" ? "GLOBAL" : "代理选择", selectable: true, type: "Selector", now: selected, all: [{ name: "DIRECT", type: "Direct" }, { name: "测试节点", type: "Socks5", delay: 127 }] }],
+    proxies: mode === "direct" ? [] : [{ name: mode === "global" ? "GLOBAL" : "代理选择", selectable: true, type: "Selector", now: selected, all: [{ name: "DIRECT", type: "Direct" }, { name: "测试节点", type: "Socks5", delay: 127 }] }, ...(manyGroups?Array.from({length:8},(_,i)=>({name:"另一代理组-"+i,type:"Selector",selectable:true,now:"其他节点-"+i,all:[{name:"其他节点-"+i,type:"Direct"}]})):[])],
     connections,
     rules: [{type:"MATCH",payload:"fixture-rule",proxy:"DIRECT"}],
     logs: [{type:"info",text:"fixture-log"}],
@@ -269,4 +269,86 @@ test("desktop and Android tabs retain both layers during motion and commit the n
     expect(app.shows("id:page-profiles")).toBe(false);
     expect(app.shows("id:page-dashboard")).toBe(false);
   }
+});
+
+test("Android swipes browse top-level pages while vertical drag and short drags keep the current page", async()=>{
+  const mock=fixture();
+  const app=await open("./native.tsx",{platform:"android",width:393,height:700,clock:{},host:{handlers:mock.handlers}});
+  await app.waitFor("text:核心就绪");
+  const beforeScroll=app.layout("id:dashboard-profile-card")!.y;
+  await app.drag("id:dashboard-scroll",{x:3,y:-180});
+  await app.wait(300);
+  expect(app.shows("id:page-dashboard")).toBe(true);
+  expect(app.shows("id:page-proxies")).toBe(false);
+  expect(app.layout("id:dashboard-profile-card")!.y).toBeLessThan(beforeScroll);
+  await app.drag("id:dashboard-scroll",{x:-20,y:0});
+  await app.wait(300);
+  expect(app.shows("id:page-dashboard")).toBe(true);
+  await app.dragAndHold("id:dashboard-scroll",{x:-175,y:0});
+  expect(app.shows("id:page-dashboard")).toBe(true);
+  expect(app.shows("id:page-proxies")).toBe(true);
+  await app.drop();
+  await app.wait(350);
+  await app.waitFor("text:测试节点");
+  expect(app.shows("id:page-dashboard")).toBe(false);
+  await app.drag("id:page-stack",{x:-180,y:1});
+  await app.wait(350);
+  await app.waitFor("id:profile-card-p1");
+  await app.drag("id:page-stack",{x:-180,y:0});
+  await app.wait(350);
+  await app.waitFor("text:请求");
+  await app.drag("id:page-stack",{x:180,y:0});
+  await app.wait(350);
+  await app.waitFor("id:profile-card-p1");
+});
+
+test("Android back closes the connection dialog first, then returns to its parent and root",async()=>{
+  const mock=fixture();
+  const app=await open("./native.tsx",{platform:"android",width:393,height:850,reducedMotion:true,host:{handlers:mock.handlers}});
+  await app.waitFor("text:核心就绪");
+  await app.press("label:工具");
+  await app.press("text:请求");
+  await app.waitFor("id:connection-conn");
+  await app.press("id:connection-conn");
+  await app.waitFor("text:连接详情");
+  await app.back();
+  expect(app.shows("text:连接详情")).toBe(false);
+  expect(app.shows("id:page-connections")).toBe(true);
+  await app.back();
+  await app.waitFor("id:page-tools");
+  await app.back();
+  await app.waitFor("id:page-dashboard");
+  await expect(app.back()).rejects.toMatchObject({code:"ERR_NSH_TEST_NO_BACK"});
+});
+
+test("Android proxy group-strip and node-grid gestures remain local, header browses tabs",async()=>{
+  const mock=fixture(false,true);
+  const app=await open("./native.tsx",{platform:"android",width:393,height:850,clock:{},storage:{"relay-proxy-style":JSON.stringify({style:"tab"})},host:{handlers:mock.handlers}});
+  await app.waitFor("text:核心就绪");
+  await app.press("label:代理");
+  await app.wait(400);
+  await app.waitFor("text:测试节点");
+  await app.drag("id:proxy-group-tabs",{x:-150,y:0});
+  expect(app.shows("id:page-proxies")).toBe(true);
+  expect(app.shows("id:page-profiles")).toBe(false);
+  await app.drag("id:proxy-nodes",{x:-160,y:0});
+  await app.wait(400);
+  await app.waitFor("text:其他节点-0");
+  expect(app.shows("id:page-proxies")).toBe(true);
+  expect(app.shows("id:page-profiles")).toBe(false);
+  await app.drag("id:page-header",{x:-160,y:0});
+  await app.wait(350);
+  await app.waitFor("id:profile-card-p1");
+});
+
+test("Android reduced motion still permits tab swipes without an animated preview",async()=>{
+  const mock=fixture();
+  const app=await open("./native.tsx",{platform:"android",width:393,height:850,reducedMotion:true,host:{handlers:mock.handlers}});
+  await app.waitFor("text:核心就绪");
+  await app.dragAndHold("id:dashboard-scroll",{x:-170,y:0});
+  expect(app.shows("id:page-dashboard")).toBe(true);
+  expect(app.shows("id:page-proxies")).toBe(false);
+  await app.drop();
+  await app.waitFor("text:测试节点");
+  expect(app.shows("id:page-dashboard")).toBe(false);
 });

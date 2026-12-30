@@ -30,6 +30,10 @@ for(const width of [320,393]) test(`DNS preset, strategy and field edits work at
   expect(f.get().strategy).toBe("enable");
   expect((f.get().dns as Record<string,unknown>).nameserver).toEqual(["https://1.1.1.1/dns-query","https://1.0.0.1/dns-query"]);
   await app.press("label:DNS 策略");
+  await app.waitFor("id:floating-dialog-panel");
+  const panel=app.layout("id:floating-dialog-panel")!;
+  expect(panel.x>=12&&panel.x+panel.width<=width-12).toBe(true);
+  expect(panel.y>12&&panel.y+panel.height<850-12).toBe(true);
   await app.press("label:使用内置 DNS");
   expect(f.get().strategy).toBe("builtin");
   if(vpn) {

@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { platform, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import type { ToolProps } from "./tools";
@@ -38,7 +38,7 @@ function Section(props:{title?:string;children:JSX.Element}) {
 
 export function GeoPage(props:ToolProps) {
   const resources=()=>state()?.resources??[];
-  return <Scroll class="flex-1 min-h-0" contentClass="gap-4" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
+  return <Scroll scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass="gap-4" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
     <Section>
       <View class="px-4 py-4 gap-2">
         <Text class="text-base font-semibold text-foreground">Geo 数据库</Text>

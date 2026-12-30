@@ -1,8 +1,9 @@
+import { FloatingDialog } from "./floating-dialog";
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
 import { LiquidContextMenu as ContextMenu, LiquidMenu as Menu } from "./popup-content";
-import { Clipboard, host, List, Scroll, signal, Text, View } from "nsh";
-import { AlertDialog, Button, Input, MenuItem, Sheet } from "nsh/base";
+import { Clipboard, host, List, platform, Scroll, signal, Text, View } from "nsh";
+import { AlertDialog, Button, Input, MenuItem, Switch } from "nsh/base";
 
 type Usage = { upload?: number | null; download?: number | null; total?: number | null; expire?: number | null };
 export type Profile = { id: string; name: string; active?: boolean; remote?: boolean; draft?: boolean; updatedAt?: number | null; usage?: Usage | null };
@@ -28,7 +29,7 @@ const field = "min-h-12 rounded-xl px-3 py-3 bg-muted " + ink;
 const menuStyle = "rounded-[24px] corner-squircle min-w-[175px] p-2 " + surface;
 const menuMotion = (origin = "top right") => ({popupClass:menuStyle,offset:8,margin:16,...popupMotion(origin)});
 const menuRow = "min-h-11 px-3 flex-row items-center gap-3 rounded-[16px] active:bg-muted transition-colors duration-150 motion-reduce:transition-none";
-const sheetStyle = "rounded-t-[28px] p-4 gap-4 " + surface;
+const sheetStyle = "p-4 gap-4";
 const sheet = signal<"link" | "edit" | "sort" | "custom" | null>(null);
 const name = signal("");
 const url = signal("");
@@ -136,22 +137,28 @@ function ProfileCard(props: ProfileProps & {profile: () => Profile}) {
     {profile().remote ? item("复制链接", "⧉", () => void copyLink(props, profile())) : null}
     {item("删除", "×", () => void remove(props, profile()), !!profile().active, true)}
   </View>;
-  return <View testID={"profile-card-"+profile().id} class={"flex-row items-center rounded-[20px] corner-squircle min-h-[82px] pl-4 pr-2 w-full min-w-0 flex-none overflow-hidden " + (profile().active ? "bg-accent" : surface)}>
+  const activate = () => { if (!profile().active || profile().draft) void props.mutate("profile-activate", {id:profile().id}, "已选择配置"); };
+  return <View testID={"profile-card-"+profile().id} class={"flex-row items-stretch rounded-[20px] corner-squircle min-h-[96px] pl-4 pr-2 w-full min-w-0 flex-none overflow-hidden " + (profile().active ? "bg-accent" : surface)}>
     <ContextMenu class="flex-1 min-w-0" disabled={props.busy()} {...menuMotion("top left")} presentation="popover"
-      trigger={<Button class="flex-row items-center gap-2 min-h-[82px] w-full min-w-0" accessibilityLabel={profile().name} selected={!!profile().active} disabled={props.busy()} onPress={() => { if (!profile().active || profile().draft) void props.mutate("profile-activate", {id:profile().id}, "已选择配置"); }}>
-        <View class="flex-1 min-w-0 gap-1">
-          <Text class={"text-base font-semibold " + ink} style={{numberOfLines:1}}>{profile().name}</Text>
-          <Text class={"text-xs " + muted} style={{numberOfLines:1}}>{subtitle(profile())}{profile().draft ? " · 待应用" : ""}</Text>
-        </View>
-        <View class="items-end gap-1 shrink-0 max-w-[84px]">
-          {profile().updatedAt?<Text class={"text-xs " + muted} style={{numberOfLines:1}}>{lastUpdate(profile().updatedAt)}</Text>:null}
-          {profile().usage?.expire ? <Text class={"text-[10px] " + muted} style={{numberOfLines:1}}>{new Date(profile().usage!.expire! * 1000).toLocaleDateString()} 到期</Text> : null}
-        </View>
-        {profile().active ? <View class={"w-6 h-6 rounded-full shrink-0 items-center justify-center " + fill}><Text class={fillInk}>✓</Text></View> : null}
+      trigger={<Button class="items-start justify-center gap-1 min-h-[96px] w-full min-w-0 py-2 pr-2" accessibilityLabel={profile().name} selected={!!profile().active} disabled={props.busy()} onPress={activate}>
+        <Text class={"w-full text-base font-semibold " + ink} style={{numberOfLines:1}}>{profile().name}</Text>
+        <Text class={"w-full text-xs " + muted} style={{numberOfLines:1}}>{subtitle(profile())}{profile().draft ? " · 待应用" : ""}</Text>
+        {profile().updatedAt||profile().usage?.expire?<View class="flex-row items-center gap-2 w-full min-w-0">
+          {profile().updatedAt?<Text class={"text-xs shrink-0 " + muted} style={{numberOfLines:1}}>{lastUpdate(profile().updatedAt)}</Text>:null}
+          {profile().usage?.expire ? <Text class={"text-[10px] flex-1 min-w-0 " + muted} style={{numberOfLines:1}}>{new Date(profile().usage!.expire! * 1000).toLocaleDateString()} 到期</Text> : null}
+        </View>:null}
       </Button>}>
       {actions()}
     </ContextMenu>
-    <View class="w-10 shrink-0"><Menu align="end" {...menuMotion()} presentation="popover" trigger={heading(profile().name + " 更多", "⋯", () => {}, props.busy())}>{actions()}</Menu></View>
+    <View class="w-14 shrink-0 self-stretch py-1 items-center justify-between">
+      <Menu align="end" {...menuMotion()} presentation="popover" trigger={heading(profile().name + " 更多", "⋯", () => {}, props.busy())}>{actions()}</Menu>
+      <Switch testID={"profile-enable-"+profile().id} accessibilityLabel={"启用配置 "+profile().name}
+        accessibilityHint={profile().active?"当前配置已启用；选择其他配置即可切换":undefined}
+        class="w-14 h-11 items-center justify-center" checked={!!profile().active} disabled={props.busy()||!!profile().active}
+        onChange={({checked})=>{if(checked)activate();}}
+        trackClass={"w-12 h-7 rounded-full p-1 "+(profile().active?fill:"bg-muted")}
+        thumbClass={"w-5 h-5 rounded-full transition-transform duration-200 motion-reduce:transition-none "+(profile().active?"bg-primary-foreground translate-x-5":surface)}/>
+    </View>
   </View>;
 }
 async function save(props: ProfileProps) {
@@ -180,13 +187,13 @@ function move(index: number, offset: number) {
   ordered.set(values);
 }
 function ProfileSheet(props: ProfileProps) {
-  return <Sheet open={sheet() !== null} accessibilityLabel={sheet() === "sort" ? "配置排序" : sheet() === "edit" ? "编辑配置" : "添加配置"} popupClass={sheetStyle} grabber grabberClass="w-10 h-1 rounded-full bg-muted-foreground self-center my-2"
-    closeOnSwipe closeOnBackdropPress={!props.busy()} closeOnEscape={!props.busy()} onOpenChange={({open}) => { if (!open && !props.busy()) dismiss(); }}>
+  return <FloatingDialog open={sheet() !== null} accessibilityLabel={sheet() === "sort" ? "配置排序" : sheet() === "edit" ? "编辑配置" : "添加配置"} contentClass={sheetStyle}
+    closeOnBackdropPress={!props.busy()} closeOnEscape={!props.busy()} onOpenChange={({open}) => { if (!open && !props.busy()) dismiss(); }}>
     <View class="flex-row items-center justify-between">
       <Text class={"font-semibold text-xl " + ink}>{sheet() === "sort" ? "配置排序" : sheet() === "edit" ? "编辑配置" : sheet() === "custom" ? "自定义配置" : "从链接导入"}</Text>
       <Button accessibilityLabel="关闭" disabled={props.busy()} class={button} onPress={dismiss}><Text class={"text-xl " + muted}>×</Text></Button>
     </View>
-    {sheet() === "sort" ? <Scroll class="max-h-[400px]" contentClass="gap-1">{ordered().map((p,index) => <View class="flex-row items-center gap-2 min-h-12"><Text class={"flex-1 " + ink}>{p.name}</Text>{heading("上移 " + p.name,"↑",()=>move(index,-1),index===0)}{heading("下移 " + p.name,"↓",()=>move(index,1),index===ordered().length-1)}</View>)}</Scroll> :
+    {sheet() === "sort" ? <Scroll scrollbar={platform.desktop} class="max-h-[400px]" contentClass="gap-1">{ordered().map((p,index) => <View class="flex-row items-center gap-2 min-h-12"><Text class={"flex-1 " + ink}>{p.name}</Text>{heading("上移 " + p.name,"↑",()=>move(index,-1),index===0)}{heading("下移 " + p.name,"↓",()=>move(index,1),index===ordered().length-1)}</View>)}</Scroll> :
       <View class="gap-3">
         <Text class={"text-sm " + muted}>名称</Text>
         <Input accessibilityLabel="名称" class={field} value={name()} placeholder={sheet()==="link"?"可选":"配置名称"} onChange={({value})=>name.set(value)}/>
@@ -196,7 +203,7 @@ function ProfileSheet(props: ProfileProps) {
             {heading(reveal()?"隐藏链接":"显示链接",reveal()?"◉":"◎",()=>reveal.set(!reveal()))}
           </View>
         </View> : null}
-        {sheet()==="custom" ? <Input multiline class={field+" min-h-[130px]"} value={yaml()} onChange={({value})=>yaml.set(value)}/> : null}
+        {sheet()==="custom" ? <Input scrollbar={platform.desktop} multiline class={field+" min-h-[130px]"} value={yaml()} onChange={({value})=>yaml.set(value)}/> : null}
       </View>}
     <Button class={button+" "+fill} disabled={props.busy()} onPress={async () => {
       if (sheet()==="sort") {
@@ -205,12 +212,12 @@ function ProfileSheet(props: ProfileProps) {
       }
       await save(props);
     }}><Text class={"font-semibold "+fillInk}>{sheet()==="link"?"导入":"保存"}</Text></Button>
-  </Sheet>;
+  </FloatingDialog>;
 }
 export function ProfilesPage(props: ProfileProps) {
   const width=signal(0);
   return <View class="flex-1 min-h-0 min-w-0" onLayout={({bounds})=>width.set(bounds.size.width)}>
-    <List testID="profiles-list" class="flex-1 min-h-0" contentClass="px-3 pb-3 gap-2" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:8}} each={props.profiles()} keyExtractor={p=>p.id} estimatedItemSize={82} numColumns={Math.max(1,Math.floor((width()-24)/340))}
+    <List testID="profiles-list" scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass="px-3 pb-3 gap-2" contentStyle={{...pagePadding(0,12),paddingLeft:12,paddingRight:12,gap:8}} each={props.profiles()} keyExtractor={p=>p.id} estimatedItemSize={96} numColumns={Math.max(1,Math.floor((width()-24)/340))}
       empty={()=><View class="items-center justify-center flex-1 py-16 gap-4">
         <View class="w-28 h-28 rounded-[28px] corner-squircle items-center justify-center bg-accent"><Text class={"text-5xl "+accent}>▤</Text></View>
         <Text class={"text-lg font-semibold "+ink}>暂无配置</Text><Text class={"text-sm "+muted}>添加配置以开始使用</Text><AddMenu {...props} empty/>

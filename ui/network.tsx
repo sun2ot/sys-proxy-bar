@@ -1,5 +1,6 @@
 import { platform, Scroll, signal, Text, View } from "nsh";
-import { Button, Input, Sheet, Switch } from "nsh/base";
+import { FloatingDialog } from "./floating-dialog";
+import { Button, Input, Switch } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import type { ToolProps } from "./tools";
 import { pagePadding } from "./chrome";
@@ -86,11 +87,11 @@ function EditorSheet(props:ToolProps) {
     await commit(active.kind==="lines"?lines:value);
   }
   const action="flex-1 min-h-11 rounded-full justify-center items-center active:scale-[0.96] transition-transform duration-150 motion-reduce:transition-none";
-  return <Sheet open={editor()!==null} popupClass="bg-card rounded-t-[28px] px-5 pt-5 pb-6 gap-4" closeOnBackdropPress={!props.busy()} closeOnEscape={!props.busy()} onOpenChange={({open})=>{if(!open&&!props.busy())dismiss();}}>
+  return <FloatingDialog open={editor()!==null} accessibilityLabel={editor()?.title} contentClass="px-5 pt-5 pb-6 gap-4" closeOnBackdropPress={!props.busy()} closeOnEscape={!props.busy()} onOpenChange={({open})=>{if(!open&&!props.busy())dismiss();}}>
     <Text class="text-xl font-semibold text-foreground">{editor()?.title??""}</Text>
-    {editor()?.kind==="options"?<View class="gap-1">{editor()?.options?.map(choice=><Button accessibilityLabel={choice.label} class={"min-h-12 rounded-xl px-3 flex-row items-center justify-between "+(choice.value===editor()?.value?"bg-accent":"")} disabled={props.busy()} onPress={()=>void commit(choice.value)}><Text class="text-foreground text-base">{choice.label}</Text>{choice.value===editor()?.value?<Text class="text-primary text-lg">✓</Text>:null}</Button>)}</View>:<View class="gap-2"><Input accessibilityLabel="设置值" multiline={editor()?.kind==="lines"||editor()?.kind==="numbers"||editor()?.key==="pacScript"} class={field+(editor()?.kind==="lines"||editor()?.kind==="numbers"||editor()?.key==="pacScript"?" min-h-[154px]":"")} value={draft()} placeholder={editor()?.placeholder??(editor()?.kind==="lines"||editor()?.kind==="numbers"?"每行一项":"")} onChange={({value})=>{draft.set(value);invalid.set("");}}/>{invalid()?<Text class="text-destructive text-sm">{invalid()}</Text>:null}</View>}
+    {editor()?.kind==="options"?<View class="gap-1">{editor()?.options?.map(choice=><Button accessibilityLabel={choice.label} class={"min-h-12 rounded-xl px-3 flex-row items-center justify-between "+(choice.value===editor()?.value?"bg-accent":"")} disabled={props.busy()} onPress={()=>void commit(choice.value)}><Text class="text-foreground text-base">{choice.label}</Text>{choice.value===editor()?.value?<Text class="text-primary text-lg">✓</Text>:null}</Button>)}</View>:<View class="gap-2"><Input accessibilityLabel="设置值" scrollbar={platform.desktop} multiline={editor()?.kind==="lines"||editor()?.kind==="numbers"||editor()?.key==="pacScript"} class={field+(editor()?.kind==="lines"||editor()?.kind==="numbers"||editor()?.key==="pacScript"?" min-h-[154px]":"")} value={draft()} placeholder={editor()?.placeholder??(editor()?.kind==="lines"||editor()?.kind==="numbers"?"每行一项":"")} onChange={({value})=>{draft.set(value);invalid.set("");}}/>{invalid()?<Text class="text-destructive text-sm">{invalid()}</Text>:null}</View>}
     <View class="flex-row gap-2">{editor()?.reset!==undefined?<Button class={action+" bg-muted"} disabled={props.busy()} onPress={()=>void commit(editor()!.reset!)}><Text class="text-foreground">重置</Text></Button>:null}<Button class={action+" bg-muted"} disabled={props.busy()} onPress={dismiss}><Text class="text-foreground">取消</Text></Button>{editor()?.kind!=="options"?<Button class={action+" bg-primary"} disabled={props.busy()} onPress={()=>void submit()}><Text class="text-primary-foreground font-semibold">保存</Text></Button>:null}</View>
-  </Sheet>;
+  </FloatingDialog>;
 }
 const choices=(...items:string[]):Choice[]=>items.map(value=>({label:value,value}));
 const overrideChoices:Choice[]=[{label:inherited,value:null},{label:"启用",value:true},{label:"关闭",value:false}];
@@ -168,16 +169,16 @@ function LoopbackSheet(props:ToolProps) {
     const value=await props.run(()=>props.command<{output:string}>("network-loopback-change",{action,packageName:packageName().trim()}));
     if(value)packages.set(value.output);
   }
-  return <Sheet open={loopback()} popupClass="bg-card rounded-t-[28px] p-4 gap-3" onOpenChange={({open})=>loopback.set(open)}>
+  return <FloatingDialog open={loopback()} accessibilityLabel="UWP 回环豁免" contentClass="p-4 gap-3" onOpenChange={({open})=>loopback.set(open)}>
     <Text class="text-xl text-foreground font-semibold">UWP 回环豁免</Text>
-    <Scroll class="max-h-[260px]" contentClass="gap-2"><Text class="text-sm text-muted-foreground">{packages()}</Text></Scroll>
+    <Scroll scrollbar={platform.desktop} class="max-h-[260px]" contentClass="gap-2"><Text class="text-sm text-muted-foreground">{packages()}</Text></Scroll>
     <Input accessibilityLabel="应用包系列名称" class={field} value={packageName()} placeholder="Package Family Name" onChange={({value})=>packageName.set(value)}/>
     <View class="flex-row gap-2">{(["add","remove"] as const).map(action=><Button disabled={props.busy()} class="flex-1 min-h-12 rounded-full bg-muted items-center justify-center" onPress={()=>void change(action)}><Text class="text-foreground">{action==="add"?"添加豁免":"删除豁免"}</Text></Button>)}</View>
-  </Sheet>;
+  </FloatingDialog>;
 }
 export function NetworkPage(props:ToolProps) {
   return <View class="flex-1 min-h-0">
-    <Scroll testID="network-settings-scroll" class="flex-1 min-h-0" contentClass="px-3 pb-6 gap-4" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
+    <Scroll scrollbar={platform.desktop} testID="network-settings-scroll" class="flex-1 min-h-0" contentClass="px-3 pb-6 gap-4" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:16}}>
       <Section title="代理核心"><Toggle label="运行核心" value={props.running()} disabled={props.busy()||props.vpnConnected()||props.tun()||props.systemProxy()} change={value=>void props.mutate(value?"start":"stop")}/></Section>
       {data()?.settings?(android?<AndroidFields {...props} settings={data()!.settings} details={data()!}/>:<DesktopFields {...props} settings={data()!.settings} effectiveIpv6={data()!.effectiveIpv6}/>):<View class="gap-3"><Section><Toggle label={android?"VPN":"系统代理"} value={android?props.vpnConnected():props.systemProxy()} disabled={props.busy()} change={android?props.toggleVpn:()=>props.toggleDesktop("proxy")}/></Section><Button class="min-h-12 items-center justify-center" disabled={props.busy()} onPress={()=>void openNetwork(props)}><Text class="text-primary">{props.busy()?"正在读取设置":"重新读取设置"}</Text></Button></View>}
     </Scroll><EditorSheet {...props}/>{windows?<LoopbackSheet {...props}/>:null}

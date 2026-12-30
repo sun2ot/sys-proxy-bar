@@ -1,9 +1,10 @@
-import { Canvas, Clipboard, List, Scroll, computed, effect, host, signal, Text, View, windowSize } from "nsh";
+import { Canvas, Clipboard, List, Scroll, computed, effect, host, platform, signal, Text, View, windowSize } from "nsh";
+import { FloatingDialog } from "./floating-dialog";
 import { palette } from "./theme";
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
 import { LiquidMenu as Menu } from "./popup-content";
-import { AlertDialog, Button, Input, MenuItem, Sheet } from "nsh/base";
+import { AlertDialog, Button, Input, MenuItem } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 
 type Metadata = {
@@ -54,7 +55,7 @@ export function recordConnections(connections: Connection[], at = Date.now()) {
   });
   const closed = previousRecords.filter(r => !current.has(r.connection.id))
     .map(r => r.endedObserved != null ? r : {...r, endedObserved: at, up: undefined, down: undefined})
-    .sort((a,b) => b.endedObserved! - a.endedObserved!)
+    .sort((a,b) => b.endedObserved! - a.endedObserved! || connectionTime(b) - connectionTime(a))
     .slice(0, Math.max(0,HISTORY_LIMIT - live.length));
   observed.set([...live, ...closed]);
 }
@@ -65,7 +66,7 @@ const accent = "text-primary";
 const card = "bg-card rounded-[16px] overflow-hidden";
 const row = "flex-row items-center gap-3 min-w-0 w-full";
 const popup = "rounded-[24px] corner-squircle p-2 bg-card min-w-[180px]";
-const sheet = "bg-card rounded-t-[26px] p-4 gap-3";
+const sheet = "p-4 gap-3";
 const buttonStyle = "min-h-11 rounded-full px-3 items-center justify-center shrink-0 active:opacity-70";
 
 function bytes(value?: number) {
@@ -83,6 +84,9 @@ function time(value?: string | number | null, full = false) {
   const pad=(part:number)=>String(part).padStart(2,"0");
   const clock=[date.getHours(),date.getMinutes(),date.getSeconds()].map(pad).join(":");
   return full ? [date.getFullYear(),pad(date.getMonth()+1),pad(date.getDate())].join("-")+" "+clock : clock;
+}
+function connectionTime(record:ObservedConnection) {
+  return Date.parse(record.connection.start??"")||record.firstSeen;
 }
 function endpoint(address?: string, port?: string | number) {
   return address ? (port ? (address.includes(":") ? "["+address+"]" : address) + ":" + port : address) : "";
@@ -203,7 +207,7 @@ function ConnectionDetail(props:Props&{record:()=>ObservedConnection; close:()=>
       <Button selected={tab()==="info"} onPress={()=>tab.set("info")} class={"flex-1 min-h-10 rounded-lg items-center justify-center "+(tab()==="info"?"bg-card":"")}><Text class={ink}>信息</Text></Button>
       <Button selected={tab()==="timeline"} onPress={()=>tab.set("timeline")} class={"flex-1 min-h-10 rounded-lg items-center justify-center "+(tab()==="timeline"?"bg-card":"")}><Text class={ink}>时间线</Text></Button>
     </View>
-    <Scroll testID="connection-detail" class="flex-1 min-h-0" contentClass="gap-3 pb-4">
+    <Scroll testID="connection-detail" scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass="gap-3 pb-4">
       {tab()==="timeline" ? <Section title="连接时间线"><Rail entries={timeline()}/></Section> :
       <View class="gap-3">
         {route().length ? <Section title="连接路径"><Rail entries={route()}/></Section> : null}
@@ -230,6 +234,12 @@ const statuses = ["全部","活动","已关闭"] as const;
 type SortColumn = "time" | "target" | "upload" | "uploadSpeed" | "download" | "downloadSpeed";
 type SortDirection = "asc" | "desc";
 type SortState = {column: SortColumn; direction: SortDirection};
+const columnWidths: Record<SortColumn,string> = {
+  time:"w-[70px] shrink-0",
+  upload:"w-[88px] shrink-0",uploadSpeed:"w-[88px] shrink-0",
+  download:"w-[88px] shrink-0",downloadSpeed:"w-[88px] shrink-0",
+  target:"flex-1 min-w-[170px]",
+};
 
 function SortArrows(props: {active: boolean; direction: SortDirection}) {
   return <Canvas style={{width:12,height:18}} draw={(cx,size)=>{
@@ -246,24 +256,24 @@ function SortArrows(props: {active: boolean; direction: SortDirection}) {
     triangle(12,false,props.active&&props.direction==="desc");
   }}/>
 }
-function SortHeader(props: {column: SortColumn; label: string; className: string; sort: () => SortState; onPress: (column: SortColumn) => void}) {
+function SortHeader(props: {column: SortColumn; label: string; sort: () => SortState; onPress: (column: SortColumn) => void}) {
   const active=()=>props.sort().column===props.column;
   const direction=()=>active()?props.sort().direction:"desc" as SortDirection;
   const next=()=>active()&&props.sort().direction==="desc"?"asc":"desc";
   return <Button testID={"connection-sort-"+props.column} accessibilityLabel={`按${props.label}${next()==="asc"?"升序":"降序"}排列`} selected={active()}
-    class={props.className+" min-h-10 rounded-lg px-1 flex-row items-center justify-center gap-1 active:bg-card"} onPress={()=>props.onPress(props.column)}>
-    <Text class={"text-xs font-semibold min-w-0 "+(active()?accent:muted)} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{props.label}</Text>
-    <SortArrows active={active()} direction={direction()}/>
+    class={columnWidths[props.column]+" min-h-10 relative rounded-lg px-4 items-center justify-center active:bg-card"} onPress={()=>props.onPress(props.column)}>
+    <Text testID={"connection-heading-"+props.column} class={"w-full text-center text-xs font-semibold min-w-0 "+(active()?accent:muted)} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{props.label}</Text>
+    <View class="absolute right-1 top-0 bottom-0 justify-center" style={{pointerEvents:"none"}}><SortArrows active={active()} direction={direction()}/></View>
   </Button>;
 }
 function ConnectionHeader(props: {sort: () => SortState; onSort: (column: SortColumn) => void}) {
   return <View testID="connection-header" class="min-w-[680px] flex-row items-center min-h-11 px-2 bg-muted rounded-xl">
-    <SortHeader column="time" label="时间" className="w-[70px] shrink-0" sort={props.sort} onPress={props.onSort}/>
-    <SortHeader column="upload" label="上传量" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
-    <SortHeader column="uploadSpeed" label="上传速度" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
-    <SortHeader column="download" label="下载量" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
-    <SortHeader column="downloadSpeed" label="下载速度" className="w-[88px] shrink-0" sort={props.sort} onPress={props.onSort}/>
-    <SortHeader column="target" label="域名/IP" className="flex-1 min-w-[170px]" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="time" label="时间" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="upload" label="上传量" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="uploadSpeed" label="上传速度" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="download" label="下载量" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="downloadSpeed" label="下载速度" sort={props.sort} onPress={props.onSort}/>
+    <SortHeader column="target" label="域名/IP" sort={props.sort} onPress={props.onSort}/>
     <View class="w-11 shrink-0"/>
   </View>;
 }
@@ -305,7 +315,7 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
       if(current.column==="uploadSpeed")return direction*((a.up??0)-(b.up??0));
       if(current.column==="download")return direction*((a.connection.download??0)-(b.connection.download??0));
       if(current.column==="downloadSpeed")return direction*((a.down??0)-(b.down??0));
-      return direction*((Date.parse(a.connection.start??"")||a.firstSeen)-(Date.parse(b.connection.start??"")||b.firstSeen));
+      return direction*(connectionTime(a)-connectionTime(b));
     });
   });
   function changeSort(column: SortColumn) {
@@ -336,43 +346,45 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
         {hiddenHost()?<Tool label="清除主机排除" text="隐藏指定主机 ×" action={()=>hiddenHost.set("")}/>:null}
       </View>:null}
       <View testID="connection-table-viewport" class="flex-1 min-h-0 min-w-0 overflow-hidden" onLayout={({bounds})=>tableWidth.set(bounds.size.width)}>
-        <Scroll testID="connection-table-scroll" horizontal scrollbar={false} fadingEdgeLength={{end:24}} class="flex-1 min-h-0 min-w-0" style={{width:tableWidth()||undefined}}>
+        <Scroll testID="connection-table-scroll" horizontal scrollbar={false} fadingEdgeLength={24} class="flex-1 min-h-0 min-w-0" style={{width:tableWidth()||undefined}}>
           <View class="flex-1 min-h-0 min-w-[680px]">
             {shown().length?<ConnectionHeader sort={sort} onSort={changeSort}/>:null}
-            <List testID="requests-list" class="flex-1 min-h-0" contentClass="pb-4 gap-1" contentStyle={{...pagePadding(0,16),gap:4}} each={shown()} keyExtractor={r=>r.connection.id} estimatedItemSize={72}
+            <List testID="requests-list" scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass="pb-4 gap-1" contentStyle={{...pagePadding(0,16),gap:4}} each={shown()} keyExtractor={r=>r.connection.id} estimatedItemSize={72}
               empty={()=><View class="items-center py-16"><Text class={muted}>{search()?"无匹配连接":"暂无连接"}</Text></View>}>
               {item=>{
-                const record=item(), c=record.connection, target=endpoint(c.metadata?.destinationIP,c.metadata?.destinationPort), secondary=[target!==title(c)?target:"",process(c),rule(c)].filter(Boolean).join(" · ");
+                const record=item, c=()=>record().connection;
+                const target=()=>endpoint(c().metadata?.destinationIP,c().metadata?.destinationPort);
+                const secondary=()=>[target()!==title(c())?target():"",process(c()),rule(c())].filter(Boolean).join(" · ");
                 return <View class={card+" min-w-[680px] flex-row p-0"}>
-                  <Button testID={"connection-"+c.id} class="flex-1 min-w-0 flex-row items-center px-2 py-2 gap-1 active:bg-muted" onPress={()=>{selected.set(record);detailTab.set("info");detailOpen.set(true);}}>
-                    <View class="w-[70px] shrink-0 min-w-0 justify-center gap-0.5">
-                      <Text class={"text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.7} style={{numberOfLines:1}}>{record.endedObserved!=null?"已关闭":time(c.start??record.firstSeen)}</Text>
-                      <Text class={"text-[10px] "+muted} style={{numberOfLines:1}}>{c.metadata?.network?.toUpperCase()??""}</Text>
+                  <Button testID={"connection-"+c().id} class="flex-1 min-w-0 flex-row items-center px-2 py-2 active:bg-muted" onPress={()=>{selected.set(record());detailTab.set("info");detailOpen.set(true);}}>
+                    <View testID={"connection-cell-time-"+c().id} class={columnWidths.time+" min-w-0 items-center justify-center gap-0.5"}>
+                      <Text class={"w-full text-center text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.7} style={{numberOfLines:1}}>{record().endedObserved!=null?"已关闭":time(c().start??record().firstSeen)}</Text>
+                      <Text class={"w-full text-center text-[10px] "+muted} style={{numberOfLines:1}}>{c().metadata?.network?.toUpperCase()??""}</Text>
                     </View>
-                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
-                      <Text class={"text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{bytes(c.upload)}</Text>
+                    <View testID={"connection-cell-upload-"+c().id} class={columnWidths.upload+" min-w-0 items-center justify-center"}>
+                      <Text class={"w-full text-center text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{bytes(c().upload)}</Text>
                     </View>
-                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
-                      <Text class={"text-xs font-medium "+accent} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{rate(record.up)}</Text>
+                    <View testID={"connection-cell-uploadSpeed-"+c().id} class={columnWidths.uploadSpeed+" min-w-0 items-center justify-center"}>
+                      <Text class={"w-full text-center text-xs font-medium "+accent} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{rate(record().up)}</Text>
                     </View>
-                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
-                      <Text class={"text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{bytes(c.download)}</Text>
+                    <View testID={"connection-cell-download-"+c().id} class={columnWidths.download+" min-w-0 items-center justify-center"}>
+                      <Text class={"w-full text-center text-xs font-medium "+ink} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{bytes(c().download)}</Text>
                     </View>
-                    <View class="w-[88px] shrink-0 min-w-0 items-end justify-center">
-                      <Text class={"text-xs font-medium "+accent} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{rate(record.down)}</Text>
+                    <View testID={"connection-cell-downloadSpeed-"+c().id} class={columnWidths.downloadSpeed+" min-w-0 items-center justify-center"}>
+                      <Text class={"w-full text-center text-xs font-medium "+accent} adjustsFontSizeToFit minimumFontScale={.65} style={{numberOfLines:1}}>{rate(record().down)}</Text>
                     </View>
-                    <View class="flex-1 min-w-[170px] justify-center gap-0.5">
-                      <Text class={"text-sm font-medium "+ink} style={{numberOfLines:1}}>{title(c)}</Text>
-                      <Text class={"text-[10px] "+muted} style={{numberOfLines:1}}>{secondary||c.metadata?.type||""}</Text>
+                    <View testID={"connection-cell-target-"+c().id} class={columnWidths.target+" items-center justify-center gap-0.5"}>
+                      <Text class={"w-full text-center text-sm font-medium "+ink} style={{numberOfLines:1}}>{title(c())}</Text>
+                      <Text class={"w-full text-center text-[10px] "+muted} style={{numberOfLines:1}}>{secondary()||c().metadata?.type||""}</Text>
                     </View>
                   </Button>
                   <View class="w-11 shrink-0 items-center justify-center">
-                    <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label={"连接操作 "+title(c)} text="⋯"/>}>
-                      <Choice label="复制主机" disabled={!c.metadata?.host} action={()=>void copy(props,c.metadata!.host!,"已复制主机")}/>
-                      <Choice label="复制摘要" action={()=>void copy(props,summary(record),"已复制摘要")}/>
-                      {process(c)?<Choice label="仅此应用" action={()=>processFilter.set(process(c))}/>:null}
-                      <Choice label="隐藏此主机" action={()=>hiddenHost.set(title(c))}/>
-                      {record.endedObserved==null?<Choice label="关闭连接" disabled={props.busy()} action={()=>void props.mutate("connection-close",{id:c.id})}/>:null}
+                    <Menu presentation="popover" align="end" offset={8} margin={16} popupClass={popup} {...popupMotion()} trigger={<Tool label={"连接操作 "+title(c())} text="⋯"/>}>
+                      <Choice label="复制主机" disabled={!c().metadata?.host} action={()=>void copy(props,c().metadata!.host!,"已复制主机")}/>
+                      <Choice label="复制摘要" action={()=>void copy(props,summary(record()),"已复制摘要")}/>
+                      {process(c())?<Choice label="仅此应用" action={()=>processFilter.set(process(c()))}/>:null}
+                      <Choice label="隐藏此主机" action={()=>hiddenHost.set(title(c()))}/>
+                      {record().endedObserved==null?<Choice label="关闭连接" disabled={props.busy()} action={()=>void props.mutate("connection-close",{id:c().id})}/>:null}
                     </Menu>
                   </View>
                 </View>;
@@ -383,9 +395,9 @@ export function RequestsPage(props:Props&{active:()=>boolean}) {
       </View>
     </View>
     {split()&&detailOpen()&&selected()?<View class="w-[44%] min-w-0 min-h-0 p-3 bg-card rounded-[20px]"><ConnectionDetail {...props} record={()=>selectedRecord()!} tab={detailTab} close={()=>detailOpen.set(false)}/></View>:null}
-    {!split()? <Sheet open={detailOpen()} accessibilityLabel="连接详情" popupClass={sheet} grabber closeOnSwipe closeOnEscape closeOnBackdropPress onOpenChange={({open})=>{if(!open)detailOpen.set(false);}}>
-      {selected()?<View style={{height:Math.max(250,Math.min(580,windowSize().height*.74))}}><ConnectionDetail {...props} record={()=>selectedRecord()!} tab={detailTab} close={()=>detailOpen.set(false)}/></View>:null}
-    </Sheet>:null}
+    {!split()? <FloatingDialog open={detailOpen()} accessibilityLabel="连接详情" contentClass={sheet} scroll={false} closeOnEscape closeOnBackdropPress onOpenChange={({open})=>{if(!open)detailOpen.set(false);}}>
+      {selected()?<View style={{height:Math.min(580,Math.max(120,windowSize().height*.72))}}><ConnectionDetail {...props} record={()=>selectedRecord()!} tab={detailTab} close={()=>detailOpen.set(false)}/></View>:null}
+    </FloatingDialog>:null}
   </View>;
 }
 
@@ -417,7 +429,7 @@ function LogDetail(props:Props&{log:ParsedLog;close:()=>void}) {
   return <View class="gap-3 flex-1 min-h-0">
     <DetailTitle label="日志详情" close={props.close}/>
     <Tool label="复制日志" text="复制日志" action={()=>void copy(props,props.log.text,"已复制日志")}/>
-    <Scroll class="flex-1 min-h-0" contentClass="gap-3 pb-4">
+    <Scroll scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass="gap-3 pb-4">
       <Section title="基本信息"><Details entries={[["时间",time(props.log.time,true)],["级别",props.log.level],["来源",props.log.source]]}/></Section>
       {props.log.route?<Section title="连接"><Details entries={[
         ["来源",props.log.route.source],["应用",props.log.route.app??""],["目标",props.log.route.destination],
@@ -485,7 +497,7 @@ export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) 
       <Text class={"flex-1 min-w-0 text-xs "+muted} style={{numberOfLines:1}}>{visible().length} 条</Text>
       <Tool label={following()?"暂停日志刷新":"继续日志刷新"} text={following()?"Ⅱ":"▶"} selected={!following()} action={()=>{if(following())paused.set(logs());following.set(!following());}}/>
     </View>
-    <List testID="logs-list" class="flex-1 min-h-0" contentClass="gap-1 pb-4" contentStyle={{...pagePadding(0,16),gap:4}} each={visible()} keyExtractor={log=>log.id} estimatedItemSize={76} empty={()=><View class="items-center py-16"><Text class={muted}>{search()||filter()?"无匹配日志":"暂无日志"}</Text></View>}>
+    <List testID="logs-list" scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass="gap-1 pb-4" contentStyle={{...pagePadding(0,16),gap:4}} each={visible()} keyExtractor={log=>log.id} estimatedItemSize={76} empty={()=><View class="items-center py-16"><Text class={muted}>{search()||filter()?"无匹配日志":"暂无日志"}</Text></View>}>
       {log=><Button class={card+" px-3 py-3 gap-1.5 min-w-0 active:bg-muted"} onPress={()=>{selected.set(log());detailOpen.set(true);}}>
         <View class="flex-row items-center gap-2 min-w-0"><Text class={"text-xs shrink-0 "+muted}>{time(log().time)}</Text>
           {log().level?<Chip text={log().level} tone={log().level==="error"?"error":log().level==="warning"?"warning":undefined}/>:null}
@@ -498,8 +510,8 @@ export function LogsPage(props:Props&{logs:()=>LogRecord[];active:()=>boolean}) 
         </View>:<Text class={"text-sm "+ink} style={{numberOfLines:3}}>{log().message}</Text>}
       </Button>}
     </List>
-    <Sheet open={detailOpen()} accessibilityLabel="日志详情" popupClass={sheet} grabber closeOnSwipe closeOnEscape closeOnBackdropPress onOpenChange={({open})=>{if(!open)detailOpen.set(false);}}>
-      {selected()?<View style={{height:Math.max(240,Math.min(500,windowSize().height*.67))}}><LogDetail {...props} log={selected()!} close={()=>detailOpen.set(false)}/></View>:null}
-    </Sheet>
+    <FloatingDialog open={detailOpen()} accessibilityLabel="日志详情" contentClass={sheet} scroll={false} closeOnEscape closeOnBackdropPress onOpenChange={({open})=>{if(!open)detailOpen.set(false);}}>
+      {selected()?<View style={{height:Math.min(500,Math.max(120,windowSize().height*.67))}}><LogDetail {...props} log={selected()!} close={()=>detailOpen.set(false)}/></View>:null}
+    </FloatingDialog>
   </View>;
 }

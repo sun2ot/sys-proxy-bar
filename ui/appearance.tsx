@@ -1,6 +1,7 @@
 import { pagePadding } from "./chrome";
-import { colorScheme, createAnimatedValue, effect, fontScale, reduceMotion, Scroll, signal, Text, View } from "nsh";
-import { Button, ColorArea, ColorField, ColorPicker, ColorSlider, Sheet, Slider, Switch } from "nsh/base";
+import { FloatingDialog } from "./floating-dialog";
+import { platform, colorScheme, createAnimatedValue, effect, fontScale, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { Button, ColorArea, ColorField, ColorPicker, ColorSlider, Slider, Switch } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import { addColor, palette, preferences, previewPalette, primaryColors, removeColor, resetColors, setPreference, type ColorStyle, type Glass, type ThemeMode } from "./theme";
 import type { Palette } from "./theme-palette.bundle.js";
@@ -58,7 +59,7 @@ export function AppearancePage(props:{animation:()=>"fade"|"slide";setAnimation:
   const scale=signal(1);
   effect(()=>{const value=preferences().scale;scale.set(value==="system"?fontScale():value);});
   const saveCustom=()=>{addColor(custom());editing.set(false);};
-  return <Scroll class="flex-1 min-h-0" contentClass="px-3 pb-6 gap-5" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:20}}>
+  return <Scroll scrollbar={platform.desktop} class="flex-1 min-h-0" contentClass="px-3 pb-6 gap-5" contentStyle={{...pagePadding(0,24),paddingLeft:12,paddingRight:12,gap:20}}>
     <ThemePreview animation={props.animation}/>
     <Section title="主题模式"><View class={card+" overflow-hidden"}>
       {(["system","light","dark"] as ThemeMode[]).map(value=><Choice value={value} selected={preferences().mode} label={value==="system"?"跟随系统":value==="light"?"浅色":"深色"} change={mode=>setPreference("mode",mode)}>
@@ -87,11 +88,11 @@ export function AppearancePage(props:{animation:()=>"fade"|"slide";setAnimation:
       <View class="flex-row items-center gap-2"><Text class="text-xs text-muted-foreground">A</Text><Slider accessibilityLabel="文字大小" class="flex-1 h-8" trackClass="h-2 rounded-full bg-muted" rangeClass="h-2 rounded-full bg-primary" thumbClass="w-5 h-5 rounded-full bg-primary" value={scale()} min={.8} max={1.4} step={.05} disabled={preferences().scale==="system"} onChange={({value})=>scale.set(value as number)} onChangeEnd={({value})=>setPreference("scale",value as number)}/><Text class="text-xl text-muted-foreground">A</Text></View>
       <View class="flex-row items-center justify-between"><Text class="text-foreground" style={{fontSize:16*scale()/(fontScale()||1)}}>文字大小预览</Text><Text class="text-sm text-muted-foreground">{Math.round(scale()*100)}%</Text></View>
     </View></Section>
-    <Sheet open={editing()} onOpenChange={({open})=>editing.set(open)} popupClass="rounded-t-[28px] bg-card p-4 gap-4" closeOnSwipe grabber grabberClass="w-10 h-1 bg-muted-foreground rounded-full self-center my-2">
+    <FloatingDialog open={editing()} accessibilityLabel="自定义主题颜色" onOpenChange={({open})=>editing.set(open)} contentClass="p-4 gap-4">
       <Text class="text-lg font-semibold text-foreground">自定义颜色</Text>
       <ColorPicker value={custom()} format="hex" onChange={({value})=>custom.set(value)}><View class="gap-3"><ColorArea accessibilityLabel="饱和度和亮度" class="h-[180px] rounded-xl"/><ColorSlider accessibilityLabel="色相" colorSpace="hsb" channel="hue" class="h-10"/><ColorField accessibilityLabel="HEX" format="hex" class="bg-muted min-h-12 rounded-xl px-3 text-foreground"/></View></ColorPicker>
       <View class="flex-row gap-2"><Button class="flex-1 min-h-12 rounded-full bg-secondary items-center justify-center" onPress={()=>editing.set(false)}><Text class="text-foreground">取消</Text></Button><Button class="flex-1 min-h-12 rounded-full bg-primary items-center justify-center" onPress={saveCustom}><Text class="text-primary-foreground">保存</Text></Button></View>
       {preferences().seed&&!primaryColors.includes(preferences().seed!)?<Button class="min-h-10 justify-center items-center" onPress={()=>{removeColor(preferences().seed!);editing.set(false);}}><Text class="text-destructive">删除当前自定义颜色</Text></Button>:null}
-    </Sheet>
+    </FloatingDialog>
   </Scroll>;
 }

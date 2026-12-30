@@ -1,7 +1,7 @@
 import { pagePadding } from "./chrome";
 import { popupMotion } from "./popup-motion";
 import { LiquidMenu as Menu } from "./popup-content";
-import { Canvas, Clipboard, computed, effect, host, Image, List, signal, Storage, Text, untracked, View } from "nsh";
+import { platform, Canvas, Clipboard, computed, effect, host, Image, List, signal, Storage, Text, untracked, View } from "nsh";
 import { AlertDialog, Button, Input, MenuItem, MenuSeparator } from "nsh/base";
 import { palette } from "./theme";
 
@@ -306,7 +306,7 @@ export function AccessPage(props:AccessProps & {active:()=>boolean}) {
       <Button class="min-h-11 justify-center" onPress={()=>void host.call("app-routing.settings",{})}><Text class="text-primary">设置</Text></Button>
     </View>:null}
     <View class="flex-1 min-h-0" style={{opacity:policy().enabled ? 1 : .5}}>
-      <List testID="access-app-list" each={visible()} keyExtractor={app=>app.packageName} estimatedItemSize={72}
+      <List scrollbar={platform.desktop} testID="access-app-list" each={visible()} keyExtractor={app=>app.packageName} estimatedItemSize={72}
         class="flex-1 min-h-0 min-w-0"
         empty={()=><View class="items-center justify-center py-16 gap-3"><Icon name="apps"/><Text class="text-sm text-muted-foreground">{loading()?"正在读取应用":query()?"没有匹配的应用":"暂无应用"}</Text></View>}>
         {app=><AppRow app={app}/>}
