@@ -1,7 +1,6 @@
 import { Canvas, signal, Text, View } from "nsh";
 import { Button, Editor, type EditorRef, type EditorSearchResult, Input, MenuItem, MenuSeparator } from "nsh/base";
 import { pagePadding } from "./chrome";
-import { popupMotion } from "./popup-motion";
 import { LiquidMenu as Menu } from "./popup-content";
 import { palette } from "./theme";
 
@@ -105,7 +104,7 @@ export function ProfileEditor(props: Props) {
       <Text class="flex-1 min-w-0 font-semibold text-foreground text-base" style={{numberOfLines:1}}>{props.name}</Text>
       <IconButton name="search" label="查找" onPress={()=>findOpen()?closeSearch():openSearch()} disabled={disabled()}/>
       <Menu presentation="popover" align="end" offset={8} margin={12}
-        popupClass="rounded-[24px] corner-squircle min-w-[190px] bg-card p-2" {...popupMotion()}
+        popupClass="rounded-[24px] corner-squircle min-w-[190px] bg-card p-2"
         onOpen={()=>void updateHistory()} trigger={<Button accessibilityLabel="编辑器选项" disabled={disabled()} class="w-11 h-11 items-center justify-center rounded-full"><EditorIcon name="more"/></Button>}>
         {menuItem("撤销","↶",()=>editor?.run("undo"),!canUndo())}
         {menuItem("重做","↷",()=>editor?.run("redo"),!canRedo())}

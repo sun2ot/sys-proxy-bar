@@ -213,6 +213,11 @@ test("real feedback: compact dashboard cards keep intrinsic height and content w
     await app.waitFor("text:核心就绪");
     await app.scroll("id:dashboard-scroll",1200);
     await app.waitFor("id:dashboard-group-count");
+    const status=app.layout("id:dashboard-status-card")!;
+    const speed=app.layout("id:dashboard-speed-card")!;
+    expect(status.width<=width-20&&speed.width<=width-20).toBe(true);
+    expect(speed.y>=status.y+status.height).toBe(true);
+    expect(status.height>100&&speed.height>100).toBe(true);
     const config=app.layout("id:dashboard-profile-card")!;
     const group=app.layout("id:dashboard-groups-card")!;
     const name=app.layout("id:dashboard-profile-name")!;
@@ -236,7 +241,7 @@ test("real feedback: compact dashboard cards keep intrinsic height and content w
   }
 });
 
-test("dashboard memory is available on every platform, wide profile/group cards align", async()=>{
+test("dashboard memory is available on every platform, both rows of wide cards align", async()=>{
   for(const platform of ["android","windows","linux"] as const){
     const mock=fixture(true);
     const app=await open("./native.tsx",{platform,width:platform==="android"?393:1120,height:850,reducedMotion:true,host:{handlers:mock.handlers}});
@@ -245,6 +250,11 @@ test("dashboard memory is available on every platform, wide profile/group cards 
     await app.waitFor("text:核心内存");
     expect(app.texts()).toContain("40.0 MB");
     if(platform==="android")continue;
+    const status=app.layout("id:dashboard-status-card")!;
+    const speed=app.layout("id:dashboard-speed-card")!;
+    expect(Math.abs(status.y-speed.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(status.height-speed.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(status.width-speed.width)).toBeLessThanOrEqual(1);
     const config=app.layout("id:dashboard-profile-card")!;
     const groups=app.layout("id:dashboard-groups-card")!;
     expect(Math.abs(config.y-groups.y)).toBeLessThanOrEqual(1);

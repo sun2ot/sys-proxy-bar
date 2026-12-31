@@ -386,6 +386,26 @@ impl Engine {
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.binary);
         cmd.current_dir(&self.dir).arg("-d").arg(&self.dir);
+        // Mihomo's upstream CLI takes these variables as default flags, even
+        // when Relay supplies a validated configuration file. Never inherit
+        // overrides of the config, controller/secret, safe paths or shell hooks.
+        for key in [
+            "CLASH_CONFIG_STRING",
+            "CLASH_AGE_SECRET_KEY",
+            "CLASH_OVERRIDE_EXTERNAL_UI_DIR",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_ROUTING_MARK",
+            "CLASH_OVERRIDE_SECRET",
+            "CLASH_POST_UP",
+            "CLASH_POST_DOWN",
+            "SKIP_SAFE_PATH_CHECK",
+            "SAFE_PATHS",
+        ] {
+            cmd.env_remove(key);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -623,17 +643,14 @@ impl Engine {
         };
         let mut log = File::open(self.dir.join(path))?;
         log.seek(SeekFrom::Start(log_offset))?;
-        let mut messages = String::new();
+        let mut messages = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline && self.core_alive() {
-            log.read_to_string(&mut messages)?;
-            if self.tun && !self.preview {
-                if let Some(reason) = messages
-                    .lines()
-                    .find(|line| line.contains("Start TUN listening error"))
-                {
-                    bail!("{reason}");
-                }
+            let caught_up = read_startup_log(&mut log, &mut messages, self.tun && !self.preview)?;
+            if !caught_up {
+                // Scan the whole unread startup log, but without storing it
+                // all. Do not declare TUN ready before inspecting its errors.
+                continue;
             }
             if let Ok(response) = self.api("GET", "/configs").call() {
                 let info: Value = response.into_json()?;
@@ -667,10 +684,17 @@ impl Engine {
             }
             thread::sleep(Duration::from_millis(120));
         }
-        log.read_to_string(&mut messages)?;
+        let tail = log
+            .metadata()?
+            .len()
+            .saturating_sub(STARTUP_LOG_LIMIT as u64)
+            .max(log_offset);
+        log.seek(SeekFrom::Start(tail))?;
+        messages.clear();
+        read_startup_log(&mut log, &mut messages, self.tun && !self.preview)?;
         bail!(
             "Mihomo 未就绪\n{}",
-            messages
+            String::from_utf8_lossy(&messages)
                 .lines()
                 .rev()
                 .take(5)
@@ -978,6 +1002,26 @@ impl Engine {
     }
 }
 
+const STARTUP_LOG_LIMIT: usize = 65_536;
+
+fn read_startup_log(log: &mut impl Read, messages: &mut Vec<u8>, check_tun: bool) -> Result<bool> {
+    let mut chunk = [0; STARTUP_LOG_LIMIT];
+    let read = log.read(&mut chunk)?;
+    messages.extend_from_slice(&chunk[..read]);
+    if check_tun {
+        if let Some(reason) = String::from_utf8_lossy(messages)
+            .lines()
+            .find(|line| line.contains("Start TUN listening error"))
+        {
+            bail!("{reason}");
+        }
+    }
+    if messages.len() > STARTUP_LOG_LIMIT {
+        messages.drain(..messages.len() - STARTUP_LOG_LIMIT);
+    }
+    Ok(read < chunk.len())
+}
+
 fn reserve_port(name: &str, port: Option<u16>, excluded: &[Option<u16>]) -> Result<TcpListener> {
     if let Some(port) = port {
         ensure!(
@@ -1059,6 +1103,52 @@ fn client_lock_excludes_other_processes_and_releases_on_drop() -> Result<()> {
 #[cfg(test)]
 mod controller_tests {
     use super::*;
+
+    #[test]
+    fn core_command_does_not_inherit_configuration_or_shell_overrides() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let engine = Engine::open(data.path().to_owned(), "unused".into())?;
+        let command = engine.command();
+        let removed = command.get_envs().collect::<Vec<_>>();
+        for key in [
+            "CLASH_CONFIG_STRING",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE",
+            "CLASH_OVERRIDE_SECRET",
+            "CLASH_POST_UP",
+            "CLASH_POST_DOWN",
+            "SKIP_SAFE_PATH_CHECK",
+            "SAFE_PATHS",
+        ] {
+            assert!(
+                removed
+                    .iter()
+                    .any(|(name, value)| *name == key && value.is_none()),
+                "{key}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn startup_log_retains_bounded_tail_and_detects_tun_errors_across_chunks() -> Result<()> {
+        let mut input = Vec::new();
+        input.resize(STARTUP_LOG_LIMIT * 3 - 8, b'x');
+        input.extend_from_slice(b"\nStart TUN listening error: fixture\n");
+        let mut input = std::io::Cursor::new(input);
+        let mut messages = Vec::new();
+        for _ in 0..3 {
+            assert!(!read_startup_log(&mut input, &mut messages, true)?);
+            assert!(messages.len() <= STARTUP_LOG_LIMIT);
+        }
+        assert!(read_startup_log(&mut input, &mut messages, true)
+            .unwrap_err()
+            .to_string()
+            .contains("Start TUN listening error"));
+        Ok(())
+    }
 
     #[test]
     fn authenticated_controller_bypasses_environment_proxy_and_disables_redirects() -> Result<()> {

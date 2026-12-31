@@ -1,5 +1,4 @@
 import { pagePadding } from "./chrome";
-import { popupMotion } from "./popup-motion";
 import { LiquidMenu as Menu } from "./popup-content";
 import { platform, Canvas, Clipboard, computed, effect, host, Image, List, signal, Storage, Text, untracked, View } from "nsh";
 import { AlertDialog, Button, Input, MenuItem, MenuSeparator } from "nsh/base";
@@ -209,7 +208,7 @@ export function AccessHeaderActions(props: AccessProps) {
   const pane=signal<"root"|"settings"|"actions">("root");
   return <View class="flex-row items-center">
     {accessDirty() ? iconButton("保存访问控制", "check", () => void save(props), disabled()) : null}
-    <Menu align="end" placement="bottom" offset={8} margin={16} presentation="popover" popupClass={popup} {...popupMotion()}
+    <Menu align="end" placement="bottom" offset={8} margin={16} presentation="popover" popupClass={popup}
       onOpenChange={({open})=>{if(!open)pane.set("root");}}
       trigger={iconButton("访问控制选项", "more", () => {}, disabled())}>
       {pane()==="root" ? <>

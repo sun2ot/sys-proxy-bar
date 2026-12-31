@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, platform, reduceMotion, ShaderEffect, shadersAvailable, signal } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, ShaderEffect, shadersAvailable, signal } from "nsh";
 import { ContextMenu, Menu, type ContextMenuProps, type MenuProps } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import { popupMotion } from "./popup-motion";
@@ -65,27 +65,27 @@ function LiquidContent(props:{open:()=>boolean; anchor:()=>[number,number]; chil
 // Its renderer reports shader support; unsupported devices draw ordinary
 // menu content inside the same native spring/clipping transition.
 export function LiquidMenu(props:MenuProps) {
-  if (platform.os !== "android" || props.presentation !== "popover") return <Menu {...props}/>;
+  if (props.presentation !== "popover") return <Menu {...props}/>;
   const open=signal(props.defaultOpen??false);
   const raised=signal(props.placement==="top");
-  const motion=()=>popupMotion(`${raised()?"bottom":"top"} ${props.align==="end"?"right":"left"}`);
+  const motion=computed(()=>popupMotion(`${raised()?"bottom":"top"} ${props.align==="end"?"right":"left"}`));
   return <Menu {...props}
     popupStyle={motion().popupStyle} popupStartingStyle={motion().popupStartingStyle} popupEndingStyle={motion().popupEndingStyle}
     onOpenChange={event=>{open.set(event.open);props.onOpenChange?.(event);}}
     onPosition={event=>{raised.set(event.placement==="top");props.onPosition?.(event);}}>
-    <LiquidContent open={()=>props.open??open()} anchor={()=>[props.align==="start"?0:1,raised()?1:0]}>{props.children}</LiquidContent>
+    {platform.os==="android"?<LiquidContent open={()=>props.open??open()} anchor={()=>[props.align==="end"?1:0,raised()?1:0]}>{props.children}</LiquidContent>:props.children}
   </Menu>;
 }
 
 export function LiquidContextMenu(props:ContextMenuProps) {
-  if (platform.os !== "android" || props.presentation !== "popover") return <ContextMenu {...props}/>;
+  if (props.presentation !== "popover") return <ContextMenu {...props}/>;
   const open=signal(false);
   const raised=signal(false);
-  const motion=()=>popupMotion(`${raised()?"bottom":"top"} left`);
+  const motion=computed(()=>popupMotion(`${raised()?"bottom":"top"} left`));
   return <ContextMenu {...props}
     popupStyle={motion().popupStyle} popupStartingStyle={motion().popupStartingStyle} popupEndingStyle={motion().popupEndingStyle}
     onOpenChange={event=>{open.set(event.open);props.onOpenChange?.(event);}}
     onPosition={event=>{raised.set(event.placement==="top");props.onPosition?.(event);}}>
-    <LiquidContent open={()=>props.open??open()} anchor={()=>[0,raised()?1:0]}>{props.children}</LiquidContent>
+    {platform.os==="android"?<LiquidContent open={()=>props.open??open()} anchor={()=>[0,raised()?1:0]}>{props.children}</LiquidContent>:props.children}
   </ContextMenu>;
 }

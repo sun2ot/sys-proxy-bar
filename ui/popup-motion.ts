@@ -1,4 +1,4 @@
-import { reduceMotion } from "nsh";
+import { platform, reduceMotion } from "nsh";
 import type { MenuProps } from "nsh/base";
 
 type PopupMotion = Pick<MenuProps, "popupStyle" | "popupStartingStyle" | "popupEndingStyle">;
@@ -53,6 +53,29 @@ export function popupMotion(origin = "top right"): PopupMotion {
     transformOrigin: origin,
   };
   if (reduceMotion()) return { popupStyle: { ...resting, transitionProperty: "none" } };
+  // GTK rebuilds an animated polygon's path and renders full-surface blur
+  // offscreen; Direct2D also rebuilds path geometry on every frame. Keep
+  // the desktop menu's anchored fade/grow, without those two extra passes.
+  if (platform.desktop) return {
+    popupStyle: {
+      ...resting,
+      opacity: 1,
+      transform: [{scale: 1}],
+      transitionProperty: "opacity, transform",
+      transitionDuration: 180,
+      transitionTimingFunction: "ease-out",
+    },
+    popupStartingStyle: {
+      opacity: .25,
+      transform: [{scale: .92}],
+    },
+    popupEndingStyle: {
+      opacity: 0,
+      transform: [{scale: .94}],
+      transitionDuration: 140,
+      transitionTimingFunction: "ease-in",
+    },
+  };
   const clip=clips[origin]??clips["top right"];
   const dip=origin.includes("bottom")?1:-1;
   return {

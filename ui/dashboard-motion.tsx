@@ -5,24 +5,29 @@ import { palette } from "./theme";
 
 // FlClash's bloom timing (500 ms opening, 40 ms delayed inner disc,
 // 420 ms closing). Native animated coordinates morph the actual outline.
-export function BloomPower(props: {active: () => boolean; disabled: () => boolean; label: () => string; toggle: () => void}) {
+export function BloomPower(props: {visible: () => boolean; active: () => boolean; disabled: () => boolean; label: () => string; toggle: () => void}) {
   const shape = createAnimatedValue(props.active() ? 1 : 0);
   const disc = createAnimatedValue(props.active() ? 1 : 0);
   const glow = createAnimatedValue(props.active() ? 1 : 0);
   const press = createAnimatedValue(1);
   let last = props.active();
   effect(() => {
-    const active = props.active();
+    const active = props.active(), visible=props.visible(), reduced=reduceMotion();
+    if (!visible||reduced) {
+      last=active;
+      shape.set(+active); disc.set(+active); glow.set(+active); press.set(1);
+      return;
+    }
     if (active === last) return;
     last = active;
     untracked(() => {
-      if (reduceMotion()) { shape.set(+active); disc.set(+active); glow.set(+active); return; }
       const curve: [number,number,number,number] = active ? [0.3,1.25,0.5,1] : [0.2,0,0.2,1];
       void shape.timing(+active,{duration:active?500:420,easing:curve});
       void disc.timing(+active,{duration:active?500:420,delay:active?40:0,easing:curve});
       void glow.timing(+active,{duration:active?700:420,easing:[0.2,0.9,0.3,1]});
     });
   });
+  cleanup(()=>{void shape.stop();void disc.stop();void glow.stop();void press.stop();});
   return <Button accessibilityLabel={props.label()} disabled={props.disabled()} class="w-[116px] h-[116px] items-center justify-center shrink-0 relative"
     onPress={() => {
       if (!reduceMotion()) void press.keyframes([1,.91,1.04,1],{duration:350,easing:"easeOut"});
@@ -70,35 +75,50 @@ function springAt(t:number,frequency:number,ratio:number) {
   return 1-Math.exp(-ratio*frequency*t)*(Math.cos(d*t)+ratio*frequency/d*Math.sin(d*t));
 }
 const angleAt=(t:number)=>Math.PI*Math.min(1,Math.max(0,springAt(t*1.008-.08,9,.853)));
-export function ExitGlobe(props:{country:()=>string;countryLabel:()=>string;checking:()=>boolean;refresh:()=>void}) {
+export function ExitGlobe(props:{visible:()=>boolean;country:()=>string;countryLabel:()=>string;checking:()=>boolean;refresh:()=>void}) {
   const shown=signal(props.country());
   const incoming=signal("");
   const progress=createAnimatedValue(1);
   const lift=progress.interpolate({inputRange:[0,.16,.36,.67,.86,1],outputRange:[1,1.10,1.12,1.02,.995,1]});
   const shade=progress.interpolate({inputRange:[0,.2,.55,.8,1],outputRange:[0,.7,1,.5,0]});
-  let inFlight=false, alive=true, started=false;
-  cleanup(()=>{alive=false;void progress.stop();});
-  function finish() {
-    if(!alive)return;
-    const next=incoming();
-    if(next)shown.set(next);
+  let inFlight=false, started=false, generation=0;
+  cleanup(()=>{generation++;void progress.stop();});
+  function settle(code:string) {
+    generation++;
+    progress.set(1);
+    shown.set(code);
     incoming.set("");inFlight=false;started=false;
+  }
+  function finish(ticket:number) {
+    if(ticket!==generation)return;
+    settle(incoming());
     take(props.country());
   }
   function take(code:string) {
+    if(!props.visible()||reduceMotion()||!flags[code]||!flags[shown()]) {
+      settle(code);
+      return;
+    }
     if(code===shown()||inFlight)return;
-    if(!code||!shown()||reduceMotion()){shown.set(code);incoming.set("");return;}
     inFlight=true;progress.set(0);incoming.set(code);
   }
-  effect(()=>{const code=props.country();untracked(()=>take(code));});
-  const start=()=>{if(!inFlight||!incoming()||started)return;started=true;void progress.timing(1,{duration:1008,easing:"linear"}).then(finish);};
+  effect(()=>{
+    const code=props.country(), visible=props.visible(), reduced=reduceMotion();
+    untracked(()=>{if(!visible||reduced)settle(code);else take(code);});
+  });
+  const start=()=>{
+    if(!inFlight||!incoming()||started)return;
+    started=true;
+    const ticket=++generation;
+    void progress.timing(1,{duration:1008,easing:"linear"}).then(result=>{if(result.finished)finish(ticket);});
+  };
   // Animation begins after the next flag has decoded; the old badge stays visible.
   return <Button testID="exit-flag" accessibilityLabel={(props.countryLabel()||"出口地区")+"，刷新出口 IP"} disabled={props.checking()}
     onPress={props.refresh} class="w-14 h-14 rounded-full items-center justify-center shrink-0 relative">
     <View class="w-12 h-12 rounded-full overflow-hidden relative bg-muted" style={{scale:lift,boxShadow:"0 2px 5px #00000022"}}>
-      {shown()?<Image src={flags[shown()]} fadeDuration={0} class="absolute inset-0 w-12 h-12"/>:<View class="flex-1 items-center justify-center"><Text class="text-2xl text-muted-foreground">◎</Text></View>}
+      {flags[shown()]?<Image src={flags[shown()]} fadeDuration={0} class="absolute inset-0 w-12 h-12"/>:<View class="flex-1 items-center justify-center"><Text class="text-2xl text-muted-foreground">◎</Text></View>}
       {incoming()?<>
-        <Image src={flags[incoming()]} fadeDuration={0} class="absolute inset-0 w-12 h-12" style={{opacity:.004}} onLoad={start}/>
+        <Image src={flags[incoming()]} fadeDuration={0} class="absolute inset-0 w-12 h-12" style={{opacity:.004}} onLoad={start} onError={()=>{if(inFlight)settle(incoming());}}/>
         <Canvas class="absolute inset-0" draw={(cx,size)=>{
           const from=flags[shown()], to=flags[incoming()];
           const side=size.width, strips=16, band=side/strips;
@@ -118,6 +138,6 @@ export function ExitGlobe(props:{country:()=>string;countryLabel:()=>string;chec
         }}/>
       </>:null}
     </View>
-    {props.checking()? <View class="absolute inset-0 rounded-full border-2 border-[#9d4148] dark:border-[#ffb2b7]" style={{opacity:.55,animationName:reduceMotion()?"none":"pulse",animationDuration:1000,animationIterationCount:"infinite"}}/>:null}
+    {props.visible()&&props.checking()? <View class="absolute inset-0 rounded-full border-2 border-[#9d4148] dark:border-[#ffb2b7]" style={{opacity:.55,animationName:reduceMotion()?"none":"pulse",animationDuration:1000,animationIterationCount:"infinite"}}/>:null}
   </Button>;
 }
